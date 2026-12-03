@@ -13,12 +13,10 @@ use std::{
     time::Duration,
 };
 
+use image_desk_catalog::USER_AGENT;
 use sha2::{Digest as _, Sha256};
 
 use crate::machine::Halt;
-
-/// The browser's name the launcher fetches with: a CDN may refuse a name it does not know.
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 
 /// How often the progress is told: every so many bytes.
 const TELL_EVERY: u64 = 256 * 1024;
