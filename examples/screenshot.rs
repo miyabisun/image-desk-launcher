@@ -36,6 +36,10 @@ impl Machine for Idle {
     fn start(&self, _: Launch, _: Tell) -> Result<Box<dyn Stop>, String> {
         Err("not in a picture".to_owned())
     }
+
+    fn uninstall(&self, _: Layout, _: Tell) {}
+
+    fn open(&self, _: &std::path::Path, _: &gpui::App) {}
 }
 
 struct Shot {

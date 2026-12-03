@@ -21,6 +21,8 @@ pub const FS_SM: Pixels = px(14.);
 
 /// The bar of progress: 8px high.
 pub const PROGRESS_HEIGHT: Pixels = px(8.);
+/// The bar along the right edge of a page taller than the window: a 6px thumb in it.
+pub const SCROLLBAR: Pixels = px(10.);
 /// The box of log lines shows about eight lines of body-sm, then scrolls.
 pub const LOG_HEIGHT: Pixels = px(184.);
 

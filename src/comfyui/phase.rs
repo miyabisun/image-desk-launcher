@@ -1,6 +1,8 @@
-//! Where ComfyUI stands, as the window shows it: not installed, being installed, stopped,
-//! started, being stopped, or ended on its own. It moves on what the user asks for and on what
+//! Where ComfyUI stands, as the window shows it: not installed, installed with other pins,
+//! being installed, stopped, started, being stopped, ended on its own, or being removed. It moves on what the user asks for and on what
 //! the install and ComfyUI tell (`Event`), and says which of the window's buttons can be used.
+
+use super::plan::Installed;
 
 /// What the threads that install and run ComfyUI tell the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +17,8 @@ pub enum Event {
     Fetched { done: u64, total: u64 },
     /// The install ended: done, stopped, or failed with why.
     InstallEnded(Outcome),
+    /// The program was removed, or why not.
+    Removed(Result<(), String>),
     /// ComfyUI answers.
     Answered,
     /// ComfyUI ended, with how.
@@ -36,6 +40,8 @@ pub enum Phase {
     Absent {
         partly: bool,
     },
+    /// Installed with other pins than the launcher's.
+    Outdated,
     Installing {
         index: usize,
         total: usize,
@@ -51,6 +57,8 @@ pub enum Phase {
     Stopping,
     /// ComfyUI ended without being asked to, with how.
     Crashed(String),
+    /// The program is being removed.
+    Removing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,12 +69,11 @@ pub struct Comfy {
 }
 
 impl Comfy {
-    /// ComfyUI as it is found in the install folder, by the first stage of its install not done
-    /// yet (`Plan::first_pending`).
+    /// ComfyUI as it is found in the install folder (`Plan::installed`).
     #[must_use]
-    pub fn found(pending: Option<usize>) -> Self {
+    pub fn found(installed: Installed) -> Self {
         Self {
-            phase: absent(pending),
+            phase: Phase::of(installed),
             trouble: None,
         }
     }
@@ -95,6 +102,19 @@ impl Comfy {
         self.trouble = Some(format!("起動できませんでした: {why}"));
     }
 
+    /// Begins to remove the program, if it can be now.
+    pub fn begin_uninstall(&mut self) -> bool {
+        self.begin(self.can_uninstall(), Phase::Removing)
+    }
+
+    /// The program was removed, or why not, leaving ComfyUI `installed` so far.
+    pub fn removed(&mut self, result: Result<(), String>, installed: Installed) {
+        self.phase = Phase::of(installed);
+        self.trouble = result
+            .err()
+            .map(|why| format!("削除できませんでした: {why}"));
+    }
+
     /// Asks the install or ComfyUI to stop, if one is going on.
     pub fn begin_stop(&mut self) -> bool {
         let can = self.can_stop();
@@ -104,9 +124,9 @@ impl Comfy {
         can
     }
 
-    /// The install ended as `outcome`, leaving the first stage not done at `pending`.
-    pub fn install_ended(&mut self, outcome: Outcome, pending: Option<usize>) {
-        self.phase = absent(pending);
+    /// The install ended as `outcome`, leaving ComfyUI `installed` so far.
+    pub fn install_ended(&mut self, outcome: Outcome, installed: Installed) {
+        self.phase = Phase::of(installed);
         self.trouble = match outcome {
             Outcome::Failed(why) => Some(format!("導入できませんでした: {why}")),
             Outcome::Done | Outcome::Stopped => None,
@@ -150,6 +170,8 @@ impl Comfy {
     pub fn state(&self) -> &'static str {
         match self.phase {
             Phase::Absent { .. } => "未導入",
+            Phase::Outdated => "要更新",
+            Phase::Removing => "削除中",
             Phase::Installing { .. } => "導入中",
             Phase::Stopped => "停止中",
             Phase::Starting | Phase::Running => "起動中",
@@ -182,7 +204,13 @@ impl Comfy {
             Phase::Starting => Some("応答を待っています".to_owned()),
             Phase::Running => Some(format!("{url} で応答しています")),
             Phase::Crashed(how) => Some(how.clone()),
-            Phase::Absent { partly: false } | Phase::Stopped | Phase::Stopping => None,
+            Phase::Outdated => Some(
+                "ランチャーが新しくなり、入れる物が変わりました。変わった物だけ入れ直します（モデルは残ります）"
+                    .to_owned(),
+            ),
+            Phase::Absent { partly: false } | Phase::Stopped | Phase::Stopping | Phase::Removing => {
+                None
+            }
         }
     }
 
@@ -210,16 +238,16 @@ impl Comfy {
     /// The name of the button that installs.
     #[must_use]
     pub fn install_label(&self) -> &'static str {
-        if self.phase == (Phase::Absent { partly: true }) {
-            "続きから導入"
-        } else {
-            "導入"
+        match self.phase {
+            Phase::Absent { partly: true } => "続きから導入",
+            Phase::Outdated => "更新",
+            _ => "導入",
         }
     }
 
     #[must_use]
     pub fn can_install(&self) -> bool {
-        matches!(self.phase, Phase::Absent { .. })
+        matches!(self.phase, Phase::Absent { .. } | Phase::Outdated)
     }
 
     #[must_use]
@@ -235,12 +263,27 @@ impl Comfy {
         )
     }
 
+    /// Whether the program can be removed: when there is one and nothing runs.
+    #[must_use]
+    pub fn can_uninstall(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Absent { partly: true } | Phase::Outdated | Phase::Stopped | Phase::Crashed(_)
+        )
+    }
+
+    /// Whether to tell what ComfyUI is and what installing it takes: while it is not installed.
+    #[must_use]
+    pub fn introduces(&self) -> bool {
+        matches!(self.phase, Phase::Absent { .. })
+    }
+
     /// Whether the install folder can be changed: not while anything is going on in it.
     #[must_use]
     pub fn can_change_folder(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Absent { .. } | Phase::Stopped | Phase::Crashed(_)
+            Phase::Absent { .. } | Phase::Outdated | Phase::Stopped | Phase::Crashed(_)
         )
     }
 
@@ -253,10 +296,14 @@ impl Comfy {
     }
 }
 
-fn absent(pending: Option<usize>) -> Phase {
-    match pending {
-        None => Phase::Stopped,
-        Some(first) => Phase::Absent { partly: first > 0 },
+impl Phase {
+    fn of(installed: Installed) -> Self {
+        match installed {
+            Installed::Nothing => Self::Absent { partly: false },
+            Installed::Partly => Self::Absent { partly: true },
+            Installed::Outdated => Self::Outdated,
+            Installed::Whole => Self::Stopped,
+        }
     }
 }
 
@@ -297,7 +344,7 @@ mod tests {
     }
 
     fn installing() -> Comfy {
-        let mut comfy = Comfy::found(Some(0));
+        let mut comfy = Comfy::found(Installed::Nothing);
         assert!(comfy.begin_install());
         comfy
     }
@@ -311,7 +358,7 @@ mod tests {
     }
 
     fn running() -> Comfy {
-        let mut comfy = Comfy::found(None);
+        let mut comfy = Comfy::found(Installed::Whole);
         assert!(comfy.begin_start());
         comfy.apply(&Event::Answered);
         comfy
@@ -319,21 +366,21 @@ mod tests {
 
     #[test]
     fn it_is_found_absent_partly_installed_or_stopped() {
-        let absent = Comfy::found(Some(0));
+        let absent = Comfy::found(Installed::Nothing);
         assert_eq!(absent.phase, Phase::Absent { partly: false });
         assert_eq!(absent.state(), "未導入");
         assert_eq!(absent.install_label(), "導入");
         assert_eq!(absent.detail(URL), None);
         assert_eq!(buttons(&absent), (true, false, false));
 
-        let partly = Comfy::found(Some(4));
+        let partly = Comfy::found(Installed::Partly);
         assert_eq!(partly.phase, Phase::Absent { partly: true });
         assert_eq!(partly.state(), "未導入");
         assert_eq!(partly.install_label(), "続きから導入");
         assert!(partly.detail(URL).is_some(), "says it goes on");
         assert_eq!(buttons(&partly), (true, false, false));
 
-        let stopped = Comfy::found(None);
+        let stopped = Comfy::found(Installed::Whole);
         assert_eq!(stopped.phase, Phase::Stopped);
         assert_eq!(stopped.state(), "停止中");
         assert_eq!(buttons(&stopped), (false, true, false));
@@ -381,7 +428,7 @@ mod tests {
     #[test]
     fn an_install_done_leaves_comfyui_stopped() {
         let mut comfy = installing();
-        comfy.install_ended(Outcome::Done, None);
+        comfy.install_ended(Outcome::Done, Installed::Whole);
         assert_eq!(comfy.phase, Phase::Stopped);
         assert_eq!(comfy.trouble, None);
         assert_eq!(buttons(&comfy), (false, true, false));
@@ -393,7 +440,7 @@ mod tests {
         comfy.apply(&stage(5, "PyTorch の導入"));
         comfy.install_ended(
             Outcome::Failed("uv が終了コード 2 で終わりました".to_owned()),
-            Some(5),
+            Installed::Partly,
         );
         assert_eq!(comfy.phase, Phase::Absent { partly: true });
         assert_eq!(
@@ -405,7 +452,10 @@ mod tests {
         assert_eq!(comfy.trouble, None, "until it fails again");
 
         let mut first = installing();
-        first.install_ended(Outcome::Failed("つながりません".to_owned()), Some(0));
+        first.install_ended(
+            Outcome::Failed("つながりません".to_owned()),
+            Installed::Nothing,
+        );
         assert_eq!(first.phase, Phase::Absent { partly: false });
     }
 
@@ -422,14 +472,14 @@ mod tests {
         );
         assert!(!comfy.can_change_folder());
         assert!(!comfy.begin_stop(), "once");
-        comfy.install_ended(Outcome::Stopped, Some(3));
+        comfy.install_ended(Outcome::Stopped, Installed::Partly);
         assert_eq!(comfy.phase, Phase::Absent { partly: true });
         assert_eq!(comfy.trouble, None, "no failure");
     }
 
     #[test]
     fn comfyui_is_starting_until_it_answers_and_then_runs() {
-        let mut comfy = Comfy::found(None);
+        let mut comfy = Comfy::found(Installed::Whole);
         assert!(comfy.begin_start());
         assert_eq!(comfy.phase, Phase::Starting);
         assert_eq!(comfy.state(), "起動中");
@@ -451,7 +501,7 @@ mod tests {
     #[test]
     fn comfyui_stopped_by_the_user_is_stopped() {
         for mut comfy in [running(), {
-            let mut starting = Comfy::found(None);
+            let mut starting = Comfy::found(Installed::Whole);
             starting.begin_start();
             starting
         }] {
@@ -467,7 +517,7 @@ mod tests {
     #[test]
     fn comfyui_that_ends_on_its_own_has_crashed_and_can_be_started_again() {
         for mut comfy in [running(), {
-            let mut starting = Comfy::found(None);
+            let mut starting = Comfy::found(Installed::Whole);
             starting.begin_start();
             starting
         }] {
@@ -484,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_start_that_fails_says_why_and_leaves_it_stopped() {
-        let mut comfy = Comfy::found(None);
+        let mut comfy = Comfy::found(Installed::Whole);
         assert!(comfy.begin_start());
         comfy.start_failed("python が見つかりません");
         assert_eq!(comfy.phase, Phase::Stopped);
@@ -498,17 +548,21 @@ mod tests {
 
     #[test]
     fn what_cannot_be_done_now_changes_nothing() {
-        let mut absent = Comfy::found(Some(0));
+        let mut absent = Comfy::found(Installed::Nothing);
         assert!(!absent.begin_start());
         assert!(!absent.begin_stop());
-        assert_eq!(absent, Comfy::found(Some(0)));
+        assert_eq!(absent, Comfy::found(Installed::Nothing));
 
-        let mut stopped = Comfy::found(None);
+        let mut stopped = Comfy::found(Installed::Whole);
         assert!(!stopped.begin_install());
         assert!(!stopped.begin_stop());
         stopped.apply(&Event::Answered);
         stopped.apply(&Event::Exited("終了コード 0".to_owned()));
-        assert_eq!(stopped, Comfy::found(None), "late news of a run before");
+        assert_eq!(
+            stopped,
+            Comfy::found(Installed::Whole),
+            "late news of a run before"
+        );
     }
 
     #[test]
@@ -518,6 +572,77 @@ mod tests {
         assert_eq!(elapsed(Duration::from_secs(59)), "59秒");
         assert_eq!(elapsed(Duration::from_mins(1)), "1分0秒");
         assert_eq!(elapsed(Duration::from_secs(3 * 60 + 7)), "3分7秒");
+    }
+
+    #[test]
+    fn comfyui_installed_with_other_pins_is_brought_up_to_date_before_it_starts() {
+        let mut comfy = Comfy::found(Installed::Outdated);
+        assert_eq!(comfy.phase, Phase::Outdated);
+        assert_eq!(comfy.state(), "要更新");
+        assert!(
+            comfy
+                .detail(URL)
+                .is_some_and(|detail| detail.contains("モデルは残ります"))
+        );
+        assert_eq!(comfy.install_label(), "更新");
+        assert_eq!(buttons(&comfy), (true, false, false));
+        assert!(comfy.can_uninstall() && comfy.can_change_folder());
+        assert!(
+            !comfy.introduces(),
+            "it is installed: what it is needs no telling"
+        );
+        assert!(comfy.begin_install());
+        comfy.install_ended(Outcome::Done, Installed::Whole);
+        assert_eq!(comfy.phase, Phase::Stopped);
+    }
+
+    #[test]
+    fn what_comfyui_is_and_takes_is_told_while_it_is_not_installed_alone() {
+        assert!(Comfy::found(Installed::Nothing).introduces());
+        assert!(Comfy::found(Installed::Partly).introduces());
+        assert!(!Comfy::found(Installed::Whole).introduces());
+        assert!(!installing().introduces());
+        assert!(!running().introduces());
+    }
+
+    #[test]
+    fn the_program_is_removed_while_nothing_runs_and_then_it_is_not_installed() {
+        assert!(
+            !Comfy::found(Installed::Nothing).can_uninstall(),
+            "nothing to remove"
+        );
+        assert!(!installing().can_uninstall());
+        assert!(!running().can_uninstall());
+        let mut starting = Comfy::found(Installed::Whole);
+        starting.begin_start();
+        assert!(!starting.begin_uninstall());
+        assert_eq!(starting.phase, Phase::Starting);
+
+        for found in [Installed::Partly, Installed::Outdated, Installed::Whole] {
+            let mut comfy = Comfy::found(found);
+            assert!(comfy.can_uninstall(), "{found:?}");
+            assert!(comfy.begin_uninstall());
+            assert_eq!(comfy.phase, Phase::Removing);
+            assert_eq!(comfy.state(), "削除中");
+            assert_eq!(buttons(&comfy), (false, false, false));
+            assert!(!comfy.can_uninstall() && !comfy.can_change_folder());
+            comfy.removed(Ok(()), Installed::Nothing);
+            assert_eq!(comfy.phase, Phase::Absent { partly: false });
+            assert_eq!(comfy.trouble, None);
+        }
+
+        let mut crashed = running();
+        crashed.apply(&Event::Exited("終了コード 1".to_owned()));
+        assert!(crashed.begin_uninstall(), "after it ended on its own");
+
+        let mut failed = Comfy::found(Installed::Whole);
+        failed.begin_uninstall();
+        failed.removed(Err("venv: 使用中です".to_owned()), Installed::Partly);
+        assert_eq!(failed.phase, Phase::Absent { partly: true });
+        assert_eq!(
+            failed.trouble.as_deref(),
+            Some("削除できませんでした: venv: 使用中です")
+        );
     }
 
     #[test]

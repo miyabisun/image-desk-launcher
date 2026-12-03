@@ -1,6 +1,7 @@
-//! ComfyUI in the install folder: installed from pinned archives by uv, started and stopped,
-//! and watched while it runs. The window asks for these of a `Machine`; `Real` is the one that
-//! does them, on threads of its own, telling the window what happens through `Event`s.
+//! ComfyUI in the install folder: installed from pinned archives and locks by uv, started and
+//! stopped, watched while it runs, and removed. The window asks for these of a `Machine`; `Real`
+//! is the one that does them, on threads of its own, telling the window what happens through
+//! `Event`s.
 
 pub mod fetch;
 pub mod install;
@@ -16,6 +17,7 @@ pub mod unpack;
 
 use std::{
     panic::AssertUnwindSafe,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -47,7 +49,7 @@ pub trait Stop {
     fn kill(&self);
 }
 
-/// What installs and starts ComfyUI for the window.
+/// What installs, starts and removes ComfyUI for the window, and opens its logs.
 pub trait Machine {
     /// Installs by `plan` into `layout`, from its first stage not done, telling `tell` what goes
     /// on and at last `Event::InstallEnded`.
@@ -60,6 +62,12 @@ pub trait Machine {
     ///
     /// Why it could not be started.
     fn start(&self, launch: Launch, tell: Tell) -> Result<Box<dyn Stop>, String>;
+
+    /// Removes the program from `layout`, telling `tell` at last `Event::Removed`.
+    fn uninstall(&self, layout: Layout, tell: Tell);
+
+    /// Opens the file at `path` in the program the system has for it.
+    fn open(&self, path: &Path, cx: &gpui::App);
 }
 
 /// The machine that does it: fetching, unpacking and running uv and ComfyUI.
@@ -83,6 +91,18 @@ impl Machine for Real {
     fn start(&self, launch: Launch, tell: Tell) -> Result<Box<dyn Stop>, String> {
         let running = run::start(&launch, move |event| tell(event))?;
         Ok(Box::new(running))
+    }
+
+    fn uninstall(&self, layout: Layout, tell: Tell) {
+        std::thread::spawn(move || {
+            let removed = std::panic::catch_unwind(|| install::uninstall(&layout))
+                .unwrap_or_else(|_| Err("ランチャーの内部で問題が起きました".to_owned()));
+            tell(Event::Removed(removed));
+        });
+    }
+
+    fn open(&self, path: &Path, cx: &gpui::App) {
+        cx.open_with_system(path);
     }
 }
 

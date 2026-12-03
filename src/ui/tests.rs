@@ -37,6 +37,8 @@ struct Fake {
     kills: Arc<AtomicUsize>,
     /// Why a start fails, if it does.
     refuse: Option<String>,
+    uninstalls: RefCell<Vec<Layout>>,
+    opened: RefCell<Vec<PathBuf>>,
 }
 
 struct Counted {
@@ -81,6 +83,15 @@ impl Machine for Fake {
         }
         *self.tell.borrow_mut() = Some(tell);
         Ok(self.counted())
+    }
+
+    fn uninstall(&self, layout: Layout, tell: Tell) {
+        self.uninstalls.borrow_mut().push(layout);
+        *self.tell.borrow_mut() = Some(tell);
+    }
+
+    fn open(&self, path: &Path, _: &gpui::App) {
+        self.opened.borrow_mut().push(path.to_path_buf());
     }
 }
 
@@ -379,8 +390,8 @@ fn installed(folder: &Path, done: usize) {
     let layout = layout_of(folder);
     let plan = plan(&layout);
     std::fs::create_dir_all(layout.marks()).unwrap();
-    for (stage, mark) in plan.stages.iter().zip(plan.marks()).take(done) {
-        std::fs::write(layout.marks().join(stage.id), mark).unwrap();
+    for (index, stage) in plan.stages.iter().enumerate().take(done) {
+        std::fs::write(layout.marks().join(stage.id), plan.mark(index)).unwrap();
     }
 }
 
@@ -625,4 +636,210 @@ fn comfyui_ends_with_the_launcher(cx: &mut TestAppContext) {
     click(vcx, "button-start");
     cx.update(gpui::App::shutdown);
     assert_eq!(fake.kills.load(Ordering::Relaxed), 1);
+}
+
+#[gpui::test]
+fn what_comfyui_is_and_takes_is_told_until_it_is_installed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(shows(vcx, super::COMFYUI_NOTE));
+    click(vcx, "button-install");
+    assert!(
+        !shows(vcx, super::COMFYUI_NOTE),
+        "not while it is installed"
+    );
+    installed(&places.default_folder, whole());
+    tell(&fake, vcx, Event::InstallEnded(Outcome::Done));
+    assert!(shows(vcx, "停止中"));
+    assert!(!shows(vcx, super::COMFYUI_NOTE));
+}
+
+#[gpui::test]
+fn comfyui_installed_with_other_pins_is_brought_up_to_date(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let layout = layout_of(&places.default_folder);
+    std::fs::write(layout.marks().join("comfyui"), "comfyui: ComfyUI v0.1.0\n").unwrap();
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(shows(vcx, "要更新") && shows(vcx, "更新"));
+    click(vcx, "button-start");
+    assert!(
+        fake.starts.borrow().is_empty(),
+        "not before it is brought up to date"
+    );
+    click(vcx, "button-install");
+    assert_eq!(fake.installs.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn an_uninstall_tells_what_goes_and_what_stays_before_it_removes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let layout = layout_of(&places.default_folder);
+    for folder in [layout.comfyui(), layout.venv()] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-uninstall");
+    assert!(bounds(vcx, "confirm-uninstall").is_some());
+    for (name, path) in [
+        ("ComfyUI", layout.comfyui()),
+        ("Python の環境", layout.venv()),
+        ("導入の記録", layout.marks()),
+        ("モデル", layout.models()),
+        ("ComfyUI の利用者データ", layout.data()),
+        ("ログ", layout.logs()),
+        ("ランチャーの設定", places.settings.clone()),
+    ] {
+        assert!(shows(vcx, &format!("{name}: {}", path.display())), "{name}");
+    }
+    assert!(
+        !shows(vcx, &format!("Python: {}", layout.pythons().display())),
+        "what is not there is not named"
+    );
+    click(vcx, "button-uninstall-cancel");
+    assert!(bounds(vcx, "confirm-uninstall").is_none());
+    assert!(fake.uninstalls.borrow().is_empty(), "nothing removed");
+    assert!(shows(vcx, "停止中"));
+
+    click(vcx, "button-uninstall");
+    click(vcx, "button-uninstall-go");
+    assert_eq!(
+        fake.uninstalls.borrow().as_slice(),
+        std::slice::from_ref(&layout)
+    );
+    assert!(shows(vcx, "削除中"));
+    assert!(bounds(vcx, "confirm-uninstall").is_none());
+    click(vcx, "button-start");
+    assert!(fake.starts.borrow().is_empty(), "nothing starts meanwhile");
+    std::fs::remove_dir_all(layout.marks()).unwrap();
+    tell(&fake, vcx, Event::Removed(Ok(())));
+    assert!(shows(vcx, "未導入"));
+}
+
+#[gpui::test]
+fn the_program_is_not_removed_while_comfyui_runs(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-uninstall");
+    click(vcx, "button-start");
+    assert!(
+        bounds(vcx, "confirm-uninstall").is_none(),
+        "the question is gone"
+    );
+    click(vcx, "button-uninstall");
+    assert!(bounds(vcx, "confirm-uninstall").is_none());
+    assert!(fake.uninstalls.borrow().is_empty());
+}
+
+#[gpui::test]
+fn the_log_written_last_opens_after_the_window_opens_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let logs = layout_of(&places.default_folder).logs();
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("comfyui.log"), "== ended: 終了コード 1\n").unwrap();
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-open-log");
+    assert_eq!(*fake.opened.borrow(), [logs.join("comfyui.log")]);
+}
+
+#[gpui::test]
+fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    vcx.simulate_resize(size(px(640.), px(400.)));
+    click(vcx, "button-install");
+    for line in 0..40 {
+        tell(&fake, vcx, Event::Log(format!("line {line}")));
+    }
+    let height = px(400.);
+    let below = bounds(vcx, "choice-ダーク").expect("drawn");
+    assert!(
+        below.bottom() > height,
+        "below the window at first: {below:?}"
+    );
+    let thumb = bounds(vcx, "page-thumb").expect("a thumb shows there is more");
+    assert!(thumb.top() <= px(1.) && thumb.right() <= px(640.));
+    // over the page, above the log
+    let page = bounds(vcx, "group-comfyui").expect("drawn").origin + gpui::point(px(20.), px(10.));
+    for _ in 0..20 {
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: page,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-100.))),
+            ..Default::default()
+        });
+    }
+    let reached = bounds(vcx, "choice-ダーク").expect("drawn");
+    assert!(
+        reached.bottom() <= height && reached.top() >= px(0.),
+        "scrolled into the window: {reached:?}"
+    );
+    let thumb = bounds(vcx, "page-thumb").expect("drawn");
+    assert!(
+        thumb.bottom() >= height - px(1.),
+        "the thumb went down with it: {thumb:?}"
+    );
+
+    // the thumb dragged back to the top takes the page with it
+    let held = thumb.center();
+    let to = gpui::point(held.x, px(10.));
+    vcx.simulate_mouse_down(held, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    assert!(shows(vcx, "未導入") || shows(vcx, "導入中"));
+    let top = bounds(vcx, "group-comfyui").expect("drawn");
+    assert!(top.top() >= px(0.), "back at the top: {top:?}");
+    assert!(bounds(vcx, "page-thumb").unwrap().top() <= px(1.));
+
+    // a window made tall enough has no thumb left, from the next frame on (which the test
+    // platform delivers when asked)
+    vcx.simulate_resize(size(px(640.), px(1400.)));
+    vcx.run_until_parked();
+    vcx.update(gpui::Window::simulate_next_frame);
+    vcx.run_until_parked();
+    assert!(bounds(vcx, "page-thumb").is_none(), "the page fits now");
+}
+
+#[gpui::test]
+fn a_page_that_fits_has_no_thumb(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let (_, vcx) = open(cx, &places);
+    assert!(bounds(vcx, "page-thumb").is_none());
+}
+
+#[gpui::test]
+fn what_is_said_of_comfyui_wraps_inside_the_narrowest_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let layout = layout_of(&places.default_folder);
+    std::fs::write(layout.marks().join("comfyui"), "comfyui: ComfyUI v0.1.0\n").unwrap();
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    vcx.simulate_resize(size(px(360.), px(300.)));
+    for selector in ["comfyui-detail", "button-uninstall"] {
+        let at = bounds(vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+        assert!(
+            at.origin.x >= px(16.) && at.right() <= px(360. - 16.),
+            "{selector} lies inside the margins: {at:?}"
+        );
+    }
+    click(vcx, "button-uninstall");
+    let at = bounds(vcx, "confirm-uninstall").expect("drawn");
+    assert!(at.right() <= px(360. - 16.), "{at:?}");
 }

@@ -52,6 +52,7 @@ pub fn start(
         .open(&launch.log)
         .map_err(at)?;
     let _ = writeln!(log, "== start {}", launch.url);
+    prepare(launch)?;
     let (process, stdout, stderr) = Process::spawn(&launch.run)
         .map_err(|error| format!("{} を起動できません: {error}", launch.run.program.display()))?;
     let id = process.id();
@@ -112,6 +113,22 @@ pub fn start(
         }
     });
     Ok(Running { process, id })
+}
+
+/// Makes the folders and writes the files ComfyUI is started with.
+fn prepare(launch: &Launch) -> Result<(), String> {
+    for folder in &launch.folders {
+        std::fs::create_dir_all(folder)
+            .map_err(|error| format!("{}: {error}", folder.display()))?;
+    }
+    for (path, text) in &launch.files {
+        let at = |error: std::io::Error| format!("{}: {error}", path.display());
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(at)?;
+        }
+        std::fs::write(path, text).map_err(at)?;
+    }
+    Ok(())
 }
 
 /// The value behind `mutex`, also after a thread that held it panicked.
@@ -204,6 +221,8 @@ mod tests {
             },
             url,
             log: dir.join("logs").join("comfyui.log"),
+            folders: Vec::new(),
+            files: Vec::new(),
         }
     }
 
@@ -301,6 +320,30 @@ mod tests {
         watch.until("it began", |event| *event == Event::Log("deaf".to_owned()));
         running.kill();
         assert_eq!(watch.exited(), "シグナル 9 で終了");
+    }
+
+    #[test]
+    fn its_folders_and_files_are_made_before_comfyui_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = shell(
+            dir.path(),
+            "cat models.yaml; ls -d models/vae",
+            "http://127.0.0.1:1".to_owned(),
+        );
+        launch.folders = vec![dir.path().join("models").join("vae")];
+        launch.files = vec![(
+            dir.path().join("models.yaml"),
+            "image-desk: {}\n".to_owned(),
+        )];
+        let (watch, tell) = Watch::new();
+        let _running = start(&launch, tell).unwrap();
+        assert_eq!(watch.exited(), "終了コード 0");
+        watch.until("the file", |event| {
+            *event == Event::Log("image-desk: {}".to_owned())
+        });
+        watch.until("the folder", |event| {
+            *event == Event::Log("models/vae".to_owned())
+        });
     }
 
     #[test]

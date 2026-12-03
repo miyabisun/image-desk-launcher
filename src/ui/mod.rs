@@ -3,6 +3,7 @@
 //! system's folder picker or put back to the default; and the theme. Every choice is kept at
 //! once.
 
+mod scrollbar;
 mod theme;
 // The window's tests find what is drawn by its `debug_selector`, which GPUI records in debug
 // builds alone: built with `--release` they would find nothing, so they are not built there.
@@ -20,9 +21,10 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Context, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, PathPromptOptions, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, actions, div, prelude::FluentBuilder as _, px, size,
+    IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _,
+    PathPromptOptions, Pixels, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, actions, div, prelude::FluentBuilder as _, px, size,
 };
 use image_desk_paths::System;
 
@@ -31,7 +33,7 @@ use crate::{
         Machine, Stop, Tell, install,
         lines::Tail,
         phase::{Comfy, Event, Phase, elapsed},
-        plan::{Layout, launch, plan},
+        plan::{Installed, Layout, launch, plan},
     },
     folder,
     settings::{Settings, ThemeChoice},
@@ -39,7 +41,7 @@ use crate::{
 
 pub use self::theme::Theme;
 use self::{
-    theme::{FONT, FS_BODY, FS_SM, RADIUS_SM, SP_1, SP_2, SP_3, SP_4, SP_5},
+    theme::{FONT, FS_BODY, FS_SM, RADIUS_SM, SCROLLBAR, SP_1, SP_2, SP_3, SP_4, SP_5},
     widgets::{button, choice, group, log, note, progress, row, text, trouble},
 };
 
@@ -87,6 +89,12 @@ impl Places {
     }
 }
 
+/// What an uninstall removes and what it leaves, by name and path.
+struct Uninstall {
+    removed: Vec<(&'static str, PathBuf)>,
+    kept: Vec<(&'static str, PathBuf)>,
+}
+
 pub struct Launcher {
     places: Places,
     settings: Settings,
@@ -100,10 +108,15 @@ pub struct Launcher {
     stage_began: Option<Instant>,
     /// Whether the window is redrawn each second for the time a stage has taken.
     ticking: bool,
+    /// What an uninstall would remove and leave, while the user is asked whether to go on.
+    confirming: Option<Uninstall>,
     /// The last lines the install or ComfyUI wrote out, and the file of all of them.
     lines: Tail,
     log_file: Option<PathBuf>,
     log_scroll: ScrollHandle,
+    page_scroll: ScrollHandle,
+    /// Where the pointer took hold of the page's thumb, and how far the page was scrolled then.
+    dragging: Option<(Pixels, f32)>,
     /// Why the settings file could not be read or kept, while it lasts.
     settings_trouble: Option<String>,
     /// Why the folder chosen last was not taken.
@@ -142,7 +155,8 @@ impl Launcher {
             places,
             settings,
             machine,
-            comfy: Comfy::found(Some(0)),
+            comfy: Comfy::found(Installed::Nothing),
+            confirming: None,
             activity: None,
             generation: 0,
             stage_began: None,
@@ -150,6 +164,8 @@ impl Launcher {
             lines: Tail::new(LOG_LINES),
             log_file: None,
             log_scroll: ScrollHandle::new(),
+            page_scroll: ScrollHandle::new(),
+            dragging: None,
             settings_trouble: settings_trouble.map(|error| {
                 format!("設定を読み込めなかったため、既定の設定で開いています: {error}")
             }),
@@ -171,10 +187,50 @@ impl Launcher {
     /// Finds how far ComfyUI is installed in the install folder, forgetting what went on in
     /// another.
     fn look_at_folder(&mut self) {
-        let layout = self.layout();
-        self.comfy = Comfy::found(plan(&layout).first_pending(install::marks(&layout)));
+        self.comfy = Comfy::found(self.installed());
         self.lines.clear();
-        self.log_file = None;
+        self.log_file = install::last_log(&self.layout());
+        self.confirming = None;
+    }
+
+    /// How far ComfyUI is installed in the install folder.
+    fn installed(&self) -> Installed {
+        let layout = self.layout();
+        plan(&layout).installed(install::marks(&layout))
+    }
+
+    /// Asks whether to remove the program, telling what goes and what stays.
+    fn ask_uninstall(&mut self, cx: &mut Context<Self>) {
+        if !self.comfy.can_uninstall() {
+            return;
+        }
+        let layout = self.layout();
+        let mut kept = layout.kept();
+        kept.push(("ランチャーの設定", self.places.settings.clone()));
+        self.confirming = Some(Uninstall {
+            // what was never made, or was let go after the install, is not named
+            removed: layout
+                .program()
+                .into_iter()
+                .filter(|(_, path)| path.exists())
+                .collect(),
+            kept,
+        });
+        cx.notify();
+    }
+
+    /// Removes the program, as the user agreed to.
+    fn uninstall(&mut self, cx: &mut Context<Self>) {
+        self.confirming = None;
+        if !self.comfy.begin_uninstall() {
+            cx.notify();
+            return;
+        }
+        let layout = self.layout();
+        tracing::info!("uninstall from {}", layout.root().display());
+        let tell = self.listen(cx);
+        self.machine.uninstall(layout, tell);
+        cx.notify();
     }
 
     /// Installs ComfyUI into the install folder, from where an install before stopped.
@@ -259,11 +315,16 @@ impl Launcher {
             }
             Event::InstallEnded(outcome) => {
                 tracing::info!("install ended: {outcome:?}");
-                let layout = self.layout();
-                let pending = plan(&layout).first_pending(install::marks(&layout));
-                self.comfy.install_ended(outcome, pending);
+                let installed = self.installed();
+                self.comfy.install_ended(outcome, installed);
                 self.activity = None;
                 self.stage_began = None;
+            }
+            Event::Removed(result) => {
+                tracing::info!("uninstall ended: {result:?}");
+                let installed = self.installed();
+                self.comfy.removed(result, installed);
+                self.log_file = install::last_log(&self.layout());
             }
             Event::Exited(ref how) => {
                 tracing::info!("ComfyUI ended: {how}");
@@ -448,9 +509,8 @@ impl Launcher {
                     .child(text(comfy.state())),
             )
             .children(detail.map(|detail| {
-                row()
-                    .gap_x(SP_2)
-                    .gap_y(px(0.))
+                div()
+                    .debug_selector(|| "comfyui-detail".to_owned())
                     .text_size(FS_SM)
                     .line_height(gpui::relative(1.5))
                     .text_color(theme.muted)
@@ -460,6 +520,7 @@ impl Launcher {
         let (can_install, can_start, can_stop) =
             (comfy.can_install(), comfy.can_start(), comfy.can_stop());
         let can_open_log = self.log_file.as_deref().is_some_and(Path::is_file);
+        let can_uninstall = comfy.can_uninstall() && self.confirming.is_none();
         let buttons = row()
             .child(
                 button(theme, "install", comfy.install_label(), can_install)
@@ -479,13 +540,26 @@ impl Launcher {
                 button(theme, "open-log", "ログを開く", can_open_log).when(can_open_log, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| {
                         if let Some(file) = &this.log_file {
-                            cx.open_with_system(file);
+                            this.machine.open(file, cx);
                         }
                     }))
                 }),
+            )
+            .child(
+                button(theme, "uninstall", "アンインストール", can_uninstall)
+                    .when(can_uninstall, |b| {
+                        b.on_click(cx.listener(|this, _, _, cx| this.ask_uninstall(cx)))
+                    }),
             );
+        let confirm = self
+            .confirming
+            .as_ref()
+            .filter(|_| comfy.can_uninstall())
+            .map(|asked| Self::confirm_uninstall(asked, theme, cx));
         group(theme, "comfyui", "ComfyUI")
-            .child(note(theme, COMFYUI_NOTE))
+            .when(comfy.introduces(), |group| {
+                group.child(note(theme, COMFYUI_NOTE))
+            })
             .child(state)
             .children(
                 comfy
@@ -493,6 +567,7 @@ impl Launcher {
                     .map(|done| progress(theme, "comfyui", done)),
             )
             .child(buttons)
+            .children(confirm)
             .children(
                 comfy
                     .trouble
@@ -502,6 +577,127 @@ impl Launcher {
             .when(!self.lines.is_empty(), |group| {
                 group.child(log(theme, "comfyui", self.lines.iter(), &self.log_scroll))
             })
+    }
+
+    /// The view, the whole page and how far down it is scrolled, as last laid out.
+    fn page_extent(&self) -> (f32, f32, f32) {
+        let view = f32::from(self.page_scroll.bounds().size.height);
+        let hidden = f32::from(self.page_scroll.max_offset().y).max(0.);
+        (view, view + hidden, -f32::from(self.page_scroll.offset().y))
+    }
+
+    /// The bar along the right edge while the page is taller than the window, with its thumb,
+    /// which is dragged to scroll the page.
+    fn page_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (view, content, scrolled) = self.page_extent();
+        let (top, length) = scrollbar::thumb(view, content, scrolled)?;
+        // muted, at less than full strength until it is pointed at or held
+        let (muted, held) = (theme.muted, self.dragging.is_some());
+        Some(
+            div()
+                .id("page-bar")
+                .absolute()
+                .top_0()
+                .right_0()
+                .h_full()
+                .w(SCROLLBAR)
+                .child(
+                    div()
+                        .id("page-thumb")
+                        .debug_selector(|| "page-thumb".to_owned())
+                        .absolute()
+                        .top(px(top))
+                        .right(px(2.))
+                        .w(SCROLLBAR - px(4.))
+                        .h(px(length))
+                        .rounded(RADIUS_SM)
+                        .bg(muted)
+                        .opacity(if held { 1. } else { 0.6 })
+                        .hover(|s| s.opacity(1.))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                let (_, _, scrolled) = this.page_extent();
+                                this.dragging = Some((event.position.y, scrolled));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        ),
+                ),
+        )
+    }
+
+    /// Scrolls the page as the thumb is dragged.
+    fn drag_thumb(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((began, from)) = self.dragging else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.dragging = None;
+            cx.notify();
+            return;
+        }
+        let (view, content, _) = self.page_extent();
+        let moved = f32::from(event.position.y - began);
+        let scrolled = scrollbar::dragged(view, content, from, moved);
+        self.page_scroll
+            .set_offset(gpui::point(px(0.), px(-scrolled)));
+        cx.notify();
+    }
+
+    /// The question before an uninstall: what goes, what stays, and the two answers.
+    fn confirm_uninstall(
+        asked: &Uninstall,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let list = |title: &str, items: &[(&'static str, PathBuf)]| {
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(text(title.to_owned())),
+                )
+                .children(items.iter().map(|(name, path)| {
+                    div()
+                        .text_color(theme.muted)
+                        .child(text(format!("{name}: {}", path.display())))
+                }))
+        };
+        div()
+            .id("confirm-uninstall")
+            .debug_selector(|| "confirm-uninstall".to_owned())
+            .role(Role::Group)
+            .aria_label("アンインストールの確認")
+            .flex()
+            .flex_col()
+            .gap(SP_3)
+            .px(SP_3)
+            .py(SP_3)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(RADIUS_SM)
+            .bg(theme.surface_raised)
+            .text_size(FS_SM)
+            .line_height(gpui::relative(1.5))
+            .child(text("ComfyUI をアンインストールしますか？"))
+            .child(list("消える物", &asked.removed))
+            .child(list("残る物", &asked.kept))
+            .child(
+                row()
+                    .child(
+                        button(theme, "uninstall-go", "アンインストールする", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.uninstall(cx))),
+                    )
+                    .child(button(theme, "uninstall-cancel", "やめる", true).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.confirming = None;
+                            cx.notify();
+                        }),
+                    )),
+            )
     }
 
     fn theme_group(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -523,6 +719,17 @@ impl Focusable for Launcher {
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::chosen(self.settings.theme, window.appearance());
+        // The thumb is drawn from the page as it was laid out the frame before: once this
+        // frame is laid out, the window is drawn again if the page changed with it.
+        let drawn = self.page_extent();
+        let this = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if this.page_extent() != drawn {
+                    cx.notify();
+                }
+            });
+        });
         div()
             .id("launcher")
             .key_context("Launcher")
@@ -534,9 +741,22 @@ impl Render for Launcher {
             .text_color(theme.on_surface)
             .font_family(FONT)
             .text_size(FS_BODY)
+            .relative()
+            // a drag of the thumb goes on over the whole window
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.drag_thumb(event, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.dragging = None;
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .id("page")
+                    .track_scroll(&self.page_scroll)
                     .size_full()
                     .overflow_y_scroll()
                     .flex()
@@ -552,6 +772,7 @@ impl Render for Launcher {
                     .child(self.install_group(&theme, cx))
                     .child(self.theme_group(&theme, cx)),
             )
+            .children(self.page_bar(&theme, cx))
     }
 }
 

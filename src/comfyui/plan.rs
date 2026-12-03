@@ -1,17 +1,22 @@
-//! How ComfyUI is laid out in the install folder, the stages that install it there, in order,
-//! and how it is started. Nothing here touches the disk: the stages are carried out by
-//! `install`, which keeps a mark of each stage done (`Plan::marks`) and goes on from the first
-//! stage without one (`Plan::first_pending`).
+//! How the desk is laid out in the install folder, the stages that install ComfyUI there, and how
+//! it is started. Nothing here touches the disk: the stages are carried out by `install`.
+//!
+//! The program (ComfyUI, its custom nodes, Python, the environment, uv) is kept apart from what
+//! is the user's (the models, ComfyUI's own data, the logs), so that the program can be replaced
+//! or removed without touching them. Each stage done leaves a mark that names what it was done
+//! with (its pin) and with what the stages it builds on were: a stage whose pin changed is done
+//! again, and so is every stage that builds on one done again.
 
 use std::{
     ffi::OsString,
+    fmt::Write as _,
     path::{Path, PathBuf},
 };
 
+use image_desk_catalog::{Role, folders};
 use image_desk_paths::System;
-use sha2::{Digest as _, Sha256};
 
-use super::pins::{self, Archive, COMFYUI_VERSION, NODES, PYTHON, TORCH, TORCH_INDEX, Uv};
+use super::pins::{Archive, PINS, Pins, Uv, sha256};
 
 /// The folders and files of the desk in the install folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,16 +36,10 @@ impl Layout {
         &self.root
     }
 
-    /// ComfyUI itself, unpacked from its release.
+    /// ComfyUI itself, unpacked from its release and replaced whole.
     #[must_use]
     pub fn comfyui(&self) -> PathBuf {
         self.root.join("comfyui")
-    }
-
-    /// Where the models go: the `models` folder of ComfyUI.
-    #[must_use]
-    pub fn models(&self) -> PathBuf {
-        self.comfyui().join("models")
     }
 
     #[must_use]
@@ -48,10 +47,33 @@ impl Layout {
         self.comfyui().join("custom_nodes").join(name)
     }
 
+    /// Where the models go, apart from ComfyUI: a file of a catalog lies at its path in it.
+    #[must_use]
+    pub fn models(&self) -> PathBuf {
+        self.root.join("models")
+    }
+
+    /// What ComfyUI keeps of its own: its user folder (settings, workflows, database), its
+    /// input, output, temporary and preview folders.
+    #[must_use]
+    pub fn data(&self) -> PathBuf {
+        self.root.join("comfyui-data")
+    }
+
     /// The uv executable.
     #[must_use]
     pub fn uv(&self) -> PathBuf {
-        self.root.join("tools").join(self.executable("uv"))
+        self.tools().join(self.executable("uv"))
+    }
+
+    fn tools(&self) -> PathBuf {
+        self.root.join("tools")
+    }
+
+    /// The Pythons uv fetched.
+    #[must_use]
+    pub fn pythons(&self) -> PathBuf {
+        self.root.join("python")
     }
 
     /// The Python environment ComfyUI runs in.
@@ -81,7 +103,7 @@ impl Layout {
         self.root.join("cache")
     }
 
-    /// The archives while they are fetched and unpacked.
+    /// The archives and locks while an install goes on.
     #[must_use]
     pub fn downloads(&self) -> PathBuf {
         self.root.join("downloads")
@@ -93,22 +115,66 @@ impl Layout {
         self.root.join("logs")
     }
 
+    /// Where ComfyUI is told the models are, written as it starts.
+    #[must_use]
+    pub fn model_paths(&self) -> PathBuf {
+        self.root.join("extra_model_paths.yaml")
+    }
+
+    /// What an uninstall removes, by name: the program and what was kept to install it.
+    #[must_use]
+    pub fn program(&self) -> Vec<(&'static str, PathBuf)> {
+        vec![
+            ("導入の記録", self.marks()),
+            ("ComfyUI", self.comfyui()),
+            ("Python の環境", self.venv()),
+            ("Python", self.pythons()),
+            ("uv", self.tools()),
+            ("導入中の一時ファイル", self.cache()),
+            ("導入中の取得ファイル", self.downloads()),
+            ("モデルの置き場の指定", self.model_paths()),
+        ]
+    }
+
+    /// What an uninstall leaves, by name: what is the user's.
+    #[must_use]
+    pub fn kept(&self) -> Vec<(&'static str, PathBuf)> {
+        vec![
+            ("モデル", self.models()),
+            ("ComfyUI の利用者データ", self.data()),
+            ("ログ", self.logs()),
+        ]
+    }
+
     /// The environment uv runs in: its cache and the Pythons it fetches stay in the install
     /// folder, and nothing of the user's (configuration files, the Windows registry, the
     /// executables in the user's bin folder) is read or written.
     #[must_use]
     pub fn uv_env(&self) -> Vec<(OsString, OsString)> {
-        let python = self.root.join("python");
         [
             ("UV_CACHE_DIR", self.cache().join("uv").into_os_string()),
-            ("UV_PYTHON_INSTALL_DIR", python.clone().into_os_string()),
-            ("UV_PYTHON_BIN_DIR", python.join("bin").into_os_string()),
+            ("UV_PYTHON_INSTALL_DIR", self.pythons().into_os_string()),
+            (
+                "UV_PYTHON_BIN_DIR",
+                self.pythons().join("bin").into_os_string(),
+            ),
             ("UV_NO_CONFIG", "1".into()),
             ("UV_NO_PROGRESS", "1".into()),
         ]
         .into_iter()
         .map(|(key, value)| (key.into(), value))
         .collect()
+    }
+
+    /// uv run with `args` in the install folder.
+    #[must_use]
+    pub fn run_uv(&self, args: &[OsString]) -> Run {
+        Run {
+            program: self.uv(),
+            args: args.to_vec(),
+            dir: self.root.clone(),
+            env: self.uv_env(),
+        }
     }
 
     fn executable(&self, name: &str) -> String {
@@ -118,10 +184,10 @@ impl Layout {
         }
     }
 
-    fn uv_archive(&self) -> Uv {
+    fn uv_of(&self, pins: &Pins) -> Uv {
         match self.system {
-            System::Windows => pins::UV_WINDOWS,
-            System::Unix => pins::UV_LINUX,
+            System::Windows => pins.uv_windows,
+            System::Unix => pins.uv_linux,
         }
     }
 }
@@ -143,8 +209,11 @@ pub enum Work {
         pick: Pick,
         into: PathBuf,
     },
-    /// Runs uv with these arguments, in the install folder.
-    Uv(Vec<OsString>),
+    /// Writes `files` and runs uv with these arguments, in the install folder.
+    Uv {
+        args: Vec<OsString>,
+        files: Vec<(PathBuf, &'static str)>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +222,12 @@ pub struct Stage {
     pub id: &'static str,
     /// What it does, as the window names it.
     pub label: String,
+    /// What it is done with: the version and the checksum of what it installs.
+    pub pin: String,
+    /// The stages it builds on: done again, they have it done again.
+    pub after: &'static [&'static str],
+    /// The folder it fills alone, emptied before it is done.
+    pub clears: Option<PathBuf>,
     pub work: Work,
 }
 
@@ -161,167 +236,262 @@ pub struct Plan {
     pub stages: Vec<Stage>,
 }
 
-/// The stages that install ComfyUI into `layout`: uv, ComfyUI and its custom nodes, then Python,
-/// its environment, PyTorch and the packages ComfyUI and the nodes need.
+/// How a stage stands by its mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Done,
+    /// No mark: never done, or begun and not finished.
+    Missing,
+    /// Done with other pins than now.
+    Changed,
+}
+
+/// How far ComfyUI is installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installed {
+    Nothing,
+    /// Some stages are done, others never were or did not finish.
+    Partly,
+    /// Every stage was done, some with other pins than now.
+    Outdated,
+    Whole,
+}
+
+/// The stages that install ComfyUI into `layout` as pinned now.
 #[must_use]
 pub fn plan(layout: &Layout) -> Plan {
-    let tool = layout.uv_archive();
-    let python = layout.python().into_os_string();
+    plan_of(layout, &PINS)
+}
+
+/// The stages that install ComfyUI into `layout` as `pins` say: uv, ComfyUI and its custom
+/// nodes, then Python, its environment, PyTorch and the packages, from their locks.
+#[must_use]
+pub fn plan_of(layout: &Layout, pins: &Pins) -> Plan {
+    let mut stages = fetched(layout, pins);
+    stages.extend(environment(layout, pins));
+    Plan { stages }
+}
+
+/// The stages that fetch and unpack: uv, ComfyUI and its custom nodes.
+fn fetched(layout: &Layout, pins: &Pins) -> Vec<Stage> {
+    let tool = layout.uv_of(pins);
     let mut stages = vec![
         Stage {
             id: "uv",
-            label: format!("uv {} の取得", pins::UV_VERSION),
+            label: format!("uv {} の取得", pins.uv_version),
+            pin: format!("uv {} {}", pins.uv_version, pinned(&tool.archive)),
+            after: &[],
+            // the one file is written over
+            clears: None,
             work: Work::Unpack {
                 archive: tool.archive,
                 pick: Pick::File(tool.entry),
-                into: layout
-                    .uv()
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_default(),
+                into: layout.tools(),
             },
         },
         Stage {
             id: "comfyui",
-            label: format!("ComfyUI {COMFYUI_VERSION} の取得"),
+            label: format!("ComfyUI {} の取得", pins.comfyui_version),
+            pin: format!("ComfyUI {} {}", pins.comfyui_version, pinned(&pins.comfyui)),
+            after: &[],
+            clears: Some(layout.comfyui()),
             work: Work::Unpack {
-                archive: pins::COMFYUI,
+                archive: pins.comfyui,
                 pick: Pick::Tree,
                 into: layout.comfyui(),
             },
         },
     ];
-    stages.extend(NODES.iter().map(|node| Stage {
+    stages.extend(pins.nodes.iter().map(|node| Stage {
         id: node.name,
         label: format!("{} の取得", node.name),
+        pin: format!("{} {}", node.name, pinned(&node.archive)),
+        // it lies in ComfyUI's folder
+        after: &["comfyui"],
+        clears: Some(layout.custom_node(node.name)),
         work: Work::Unpack {
             archive: node.archive,
             pick: Pick::Tree,
             into: layout.custom_node(node.name),
         },
     }));
-    let mut requirements = vec![
-        OsString::from("-r"),
-        layout.comfyui().join("requirements.txt").into_os_string(),
-    ];
-    for node in &NODES {
-        requirements.push("-r".into());
-        requirements.push(
-            layout
-                .custom_node(node.name)
-                .join("requirements.txt")
-                .into(),
-        );
-    }
-    stages.extend([
+    stages
+}
+
+/// The stages uv does: Python, its environment, and PyTorch and the packages from their locks.
+fn environment(layout: &Layout, pins: &Pins) -> [Stage; 4] {
+    let python = layout.python().into_os_string();
+    let locked = |name: &str| layout.downloads().join(name);
+    let install = |lock: &str, indexes: &[&str]| {
+        let mut args = words(["pip", "install", "--python"]);
+        args.push(python.clone());
+        args.extend(words(["--require-hashes", "--no-deps"]));
+        args.extend(indexes.iter().map(OsString::from));
+        args.push("-r".into());
+        args.push(locked(lock).into_os_string());
+        args
+    };
+    let mut venv = words([
+        "venv",
+        "--python",
+        pins.python,
+        "--managed-python",
+        "--clear",
+    ]);
+    venv.push(layout.venv().into_os_string());
+    [
         Stage {
             id: "python",
-            label: format!("Python {PYTHON} の取得"),
-            work: uv(["python", "install", PYTHON, "--no-bin", "--no-registry"]),
+            label: format!("Python {} の取得", pins.python),
+            pin: format!("Python {}", pins.python),
+            after: &[],
+            clears: Some(layout.pythons()),
+            work: Work::Uv {
+                args: words([
+                    "python",
+                    "install",
+                    pins.python,
+                    "--no-bin",
+                    "--no-registry",
+                ]),
+                files: Vec::new(),
+            },
         },
         Stage {
             id: "venv",
             label: "Python の環境の作成".to_owned(),
-            work: Work::Uv(args(
-                ["venv", "--python", PYTHON, "--managed-python", "--clear"],
-                [layout.venv().into_os_string()],
-            )),
+            // the environment names where its Python is
+            pin: format!(
+                "environment of Python {} at {}",
+                pins.python,
+                layout.venv().display()
+            ),
+            after: &["python"],
+            clears: None,
+            work: Work::Uv {
+                args: venv,
+                files: Vec::new(),
+            },
         },
         Stage {
             id: "torch",
             label: "PyTorch（CUDA 13.0）の導入".to_owned(),
-            work: Work::Uv(args(
-                ["pip", "install", "--python"],
-                [python.clone(), "--index-url".into(), TORCH_INDEX.into()]
-                    .into_iter()
-                    .chain(TORCH.map(OsString::from)),
-            )),
+            pin: format!(
+                "{} lock sha256:{}",
+                pins.torch.join(" "),
+                sha256(pins.torch_lock)
+            ),
+            after: &["venv"],
+            clears: None,
+            work: Work::Uv {
+                args: install("torch.txt", &pins.index_args()),
+                files: vec![(locked("torch.txt"), pins.torch_lock)],
+            },
         },
         Stage {
             id: "packages",
             label: "ComfyUI が使うパッケージの導入".to_owned(),
-            work: Work::Uv(args(
-                ["pip", "install", "--python"],
-                std::iter::once(python).chain(requirements),
-            )),
+            pin: format!("packages lock sha256:{}", sha256(pins.packages_lock)),
+            after: &["venv"],
+            clears: None,
+            work: Work::Uv {
+                args: install("packages.txt", &[]),
+                files: vec![(locked("packages.txt"), pins.packages_lock)],
+            },
         },
-    ]);
-    Plan { stages }
+    ]
 }
 
-fn uv<const N: usize>(words: [&str; N]) -> Work {
-    Work::Uv(args(words, []))
+/// An archive as a mark names it.
+fn pinned(archive: &Archive) -> String {
+    format!("{} sha256:{}", archive.url, archive.sha256)
 }
 
-fn args<const N: usize>(
-    words: [&str; N],
-    rest: impl IntoIterator<Item = OsString>,
-) -> Vec<OsString> {
-    words.into_iter().map(OsString::from).chain(rest).collect()
+fn words<const N: usize>(words: [&str; N]) -> Vec<OsString> {
+    words.into_iter().map(OsString::from).collect()
 }
 
 impl Plan {
-    /// What each stage's mark holds once it is done: a digest of the stage and of every stage
-    /// before it, so that a stage changed (another version, another folder) is done again with
-    /// every stage after it.
+    /// What the mark of the stage at `index` holds once it is done: its pin and those of the
+    /// stages it builds on, each on a line of its own.
     #[must_use]
-    pub fn marks(&self) -> Vec<String> {
-        let mut last = String::new();
+    pub fn mark(&self, index: usize) -> String {
+        // the stage and those it builds on, near and far, in the order they are done
+        let mut with = vec![false; self.stages.len()];
+        with[index] = true;
+        for at in (0..=index).rev() {
+            if with[at] {
+                for before in self.stages[at].after {
+                    if let Some(found) = self.position(before) {
+                        with[found] = true;
+                    }
+                }
+            }
+        }
+        self.stages.iter().zip(with).filter(|(_, with)| *with).fold(
+            String::new(),
+            |mut mark, (stage, _)| {
+                let _ = writeln!(mark, "{}: {}", stage.id, stage.pin);
+                mark
+            },
+        )
+    }
+
+    fn position(&self, id: &str) -> Option<usize> {
+        self.stages.iter().position(|stage| stage.id == id)
+    }
+
+    /// How each stage stands by the marks `kept` holds for each stage's id.
+    #[must_use]
+    pub fn states(&self, kept: impl Fn(&str) -> Option<String>) -> Vec<State> {
         self.stages
             .iter()
-            .map(|stage| {
-                let mut digest = Sha256::new();
-                digest.update(last.as_bytes());
-                digest.update(b"\0");
-                digest.update(stage.id.as_bytes());
-                digest.update(key(&stage.work).as_encoded_bytes());
-                last = hex(&digest.finalize());
-                last.clone()
+            .enumerate()
+            .map(|(index, stage)| match kept(stage.id) {
+                None => State::Missing,
+                Some(mark) if mark == self.mark(index) => State::Done,
+                Some(_) => State::Changed,
             })
             .collect()
     }
 
-    /// The first stage not done yet, by the marks `kept` holds for each stage's id: none when
-    /// all are done.
+    /// The stages to do, in order: each not done, and each that builds on one of those.
     #[must_use]
-    pub fn first_pending(&self, kept: impl Fn(&str) -> Option<String>) -> Option<usize> {
-        self.stages
-            .iter()
-            .zip(self.marks())
-            .position(|(stage, mark)| kept(stage.id).as_deref() != Some(mark.as_str()))
+    pub fn pending(&self, kept: impl Fn(&str) -> Option<String>) -> Vec<usize> {
+        let mut to_do: Vec<bool> = self
+            .states(kept)
+            .into_iter()
+            .map(|state| state != State::Done)
+            .collect();
+        // a stage comes after those it builds on: one pass in order reaches them all
+        for (index, stage) in self.stages.iter().enumerate() {
+            if stage
+                .after
+                .iter()
+                .any(|before| self.position(before).is_some_and(|at| to_do[at]))
+            {
+                to_do[index] = true;
+            }
+        }
+        (0..self.stages.len())
+            .filter(|index| to_do[*index])
+            .collect()
     }
-}
 
-/// All that makes a stage what it is.
-fn key(work: &Work) -> OsString {
-    let mut key = OsString::new();
-    let mut part = |text: &std::ffi::OsStr| {
-        key.push("\0");
-        key.push(text);
-    };
-    match work {
-        Work::Unpack {
-            archive,
-            pick,
-            into,
-        } => {
-            for text in [archive.url, archive.sha256, &archive.size.to_string()] {
-                part(text.as_ref());
-            }
-            match pick {
-                Pick::Tree => part("tree".as_ref()),
-                Pick::File(entry) => part(format!("file {entry}").as_ref()),
-            }
-            part(into.as_os_str());
-        }
-        Work::Uv(args) => {
-            part("uv".as_ref());
-            for arg in args {
-                part(arg);
-            }
+    /// How far ComfyUI is installed, by the marks `kept` holds.
+    #[must_use]
+    pub fn installed(&self, kept: impl Fn(&str) -> Option<String>) -> Installed {
+        let states = self.states(kept);
+        if states.iter().all(|state| *state == State::Done) {
+            Installed::Whole
+        } else if states.iter().all(|state| *state == State::Missing) {
+            Installed::Nothing
+        } else if states.contains(&State::Missing) {
+            Installed::Partly
+        } else {
+            Installed::Outdated
         }
     }
-    key
 }
 
 /// The lowercase hexadecimal of `bytes`.
@@ -343,19 +513,6 @@ pub struct Run {
     pub env: Vec<(OsString, OsString)>,
 }
 
-impl Layout {
-    /// uv run with `args` in the install folder.
-    #[must_use]
-    pub fn run_uv(&self, args: &[OsString]) -> Run {
-        Run {
-            program: self.uv(),
-            args: args.to_vec(),
-            dir: self.root.clone(),
-            env: self.uv_env(),
-        }
-    }
-}
-
 /// ComfyUI as the launcher starts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
@@ -364,29 +521,56 @@ pub struct Launch {
     pub url: String,
     /// What it writes out is kept here.
     pub log: PathBuf,
+    /// The folders made before it starts.
+    pub folders: Vec<PathBuf>,
+    /// The files written before it starts.
+    pub files: Vec<(PathBuf, String)>,
 }
 
-/// ComfyUI of `layout`, answering on this machine alone at `port`.
+/// ComfyUI of `layout`, answering on this machine alone at `port`, with its models and its data
+/// apart from it.
 #[must_use]
 pub fn launch(layout: &Layout, port: u16) -> Launch {
     let comfyui = layout.comfyui();
+    let data = layout.data();
+    let mut args = vec![
+        OsString::from("-s"),
+        comfyui.join("main.py").into_os_string(),
+    ];
+    args.extend(words([
+        "--listen",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "--disable-auto-launch",
+    ]));
+    for (flag, path) in [
+        ("--extra-model-paths-config", layout.model_paths()),
+        ("--user-directory", data.join("user")),
+        ("--input-directory", data.join("input")),
+        ("--output-directory", data.join("output")),
+        // ComfyUI puts its temporary folder into this one
+        ("--temp-directory", data.clone()),
+        ("--previews-directory", data.join("previews")),
+    ] {
+        args.push(flag.into());
+        args.push(path.into_os_string());
+    }
+    let mut folders: Vec<PathBuf> = ["user", "input", "output", "previews"]
+        .into_iter()
+        .map(|name| data.join(name))
+        .collect();
+    folders.extend(
+        Role::ALL
+            .into_iter()
+            .flat_map(folders_of)
+            .map(|folder| layout.models().join(folder)),
+    );
     Launch {
         run: Run {
             program: layout.python(),
             // -s: nothing of the user's own site-packages
-            args: args(["-s"], [comfyui.join("main.py").into_os_string()])
-                .into_iter()
-                .chain(
-                    [
-                        "--listen",
-                        "127.0.0.1",
-                        "--port",
-                        &port.to_string(),
-                        "--disable-auto-launch",
-                    ]
-                    .map(OsString::from),
-                )
-                .collect(),
+            args,
             dir: comfyui,
             // what it writes reaches the log at once, in UTF-8 on Windows as well
             env: [("PYTHONUNBUFFERED", "1"), ("PYTHONIOENCODING", "utf-8")]
@@ -395,7 +579,29 @@ pub fn launch(layout: &Layout, port: u16) -> Launch {
         },
         url: format!("http://127.0.0.1:{port}"),
         log: layout.logs().join("comfyui.log"),
+        folders,
+        files: vec![(layout.model_paths(), model_paths(layout))],
     }
+}
+
+fn folders_of(role: Role) -> impl Iterator<Item = &'static str> {
+    folders(role).iter().copied()
+}
+
+/// What tells ComfyUI where the models are: the folders of every role of a catalog file, in
+/// the models folder of `layout`, first among the places it looks in.
+#[must_use]
+pub fn model_paths(layout: &Layout) -> String {
+    // a single-quoted YAML string takes a path as it is, with a quote doubled
+    let base = layout.models().display().to_string().replace('\'', "''");
+    let mut yaml = format!(
+        "# Written by image-desk-launcher as it starts ComfyUI: the models lie apart from it.\n\
+         image-desk:\n  base_path: '{base}'\n  is_default: true\n"
+    );
+    for folder in Role::ALL.into_iter().flat_map(folders_of) {
+        let _ = writeln!(yaml, "  {folder}: {folder}");
+    }
+    yaml
 }
 
 #[cfg(test)]
@@ -416,7 +622,7 @@ mod tests {
 
     fn uv_args(stage: &Stage) -> Vec<String> {
         match &stage.work {
-            Work::Uv(args) => args
+            Work::Uv { args, .. } => args
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect(),
@@ -428,10 +634,36 @@ mod tests {
         plan.stages.iter().find(|stage| stage.id == id).unwrap()
     }
 
+    fn at(plan: &Plan, id: &str) -> usize {
+        plan.stages.iter().position(|stage| stage.id == id).unwrap()
+    }
+
+    /// The marks of `plan` once every stage is done, as the install folder keeps them.
+    fn done(plan: &Plan) -> impl Fn(&str) -> Option<String> + use<> {
+        let marks: Vec<_> = plan
+            .stages
+            .iter()
+            .enumerate()
+            .map(|(index, stage)| (stage.id, plan.mark(index)))
+            .collect();
+        move |id| {
+            marks
+                .iter()
+                .find(|(of, _)| *of == id)
+                .map(|(_, mark)| mark.clone())
+        }
+    }
+
+    /// The ids of the stages of `plan` at `indices`.
+    fn named(plan: &Plan, indices: &[usize]) -> Vec<&'static str> {
+        indices.iter().map(|index| plan.stages[*index].id).collect()
+    }
+
     #[test]
     fn the_stages_fetch_uv_comfyui_and_its_nodes_then_python_and_the_packages() {
+        let plan = plan(&linux());
         assert_eq!(
-            ids(&plan(&linux())),
+            ids(&plan),
             [
                 "uv",
                 "comfyui",
@@ -442,28 +674,35 @@ mod tests {
                 "packages"
             ]
         );
-        for stage in plan(&linux()).stages {
+        for stage in &plan.stages {
             assert!(!stage.label.is_empty(), "{}", stage.id);
+        }
+        // each stage comes after those it builds on
+        for (index, stage) in plan.stages.iter().enumerate() {
+            for before in stage.after {
+                assert!(at(&plan, before) < index, "{} after {before}", stage.id);
+            }
         }
     }
 
     #[test]
-    fn every_archive_is_pinned_by_its_checksum_and_size() {
-        for layout in [linux(), windows()] {
-            for stage in plan(&layout).stages {
-                if let Work::Unpack { archive, .. } = stage.work {
-                    assert!(archive.url.starts_with("https://"), "{}", archive.url);
-                    assert_eq!(archive.sha256.len(), 64, "{}", archive.url);
-                    assert!(
-                        archive
-                            .sha256
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-                        "{}",
-                        archive.url
-                    );
-                    assert!(archive.size > 0, "{}", archive.url);
-                }
+    fn the_program_the_models_and_the_data_lie_apart() {
+        let layout = linux();
+        assert_eq!(layout.comfyui(), PathBuf::from("/data/image-desk/comfyui"));
+        assert_eq!(layout.models(), PathBuf::from("/data/image-desk/models"));
+        assert_eq!(
+            layout.data(),
+            PathBuf::from("/data/image-desk/comfyui-data")
+        );
+        assert_eq!(layout.logs(), PathBuf::from("/data/image-desk/logs"));
+        for (_, kept) in layout.kept() {
+            for (_, removed) in layout.program() {
+                assert!(
+                    !kept.starts_with(&removed) && !removed.starts_with(&kept),
+                    "{} and {}",
+                    kept.display(),
+                    removed.display()
+                );
             }
         }
     }
@@ -476,54 +715,63 @@ mod tests {
                 pick,
                 into,
             } => (archive, pick, into),
-            Work::Uv(_) => panic!("uv is unpacked"),
+            Work::Uv { .. } => panic!("uv is unpacked"),
         };
         let (archive, pick, into) = unpacked(&windows());
-        assert_eq!(archive, pins::UV_WINDOWS.archive);
+        assert_eq!(archive, PINS.uv_windows.archive);
         assert_eq!(pick, Pick::File("uv.exe"));
-        assert_eq!(into, PathBuf::from(r"D:\image-desk").join("tools"));
         assert_eq!(windows().uv(), into.join("uv.exe"));
 
         let (archive, pick, into) = unpacked(&linux());
-        assert_eq!(archive, pins::UV_LINUX.archive);
+        assert_eq!(archive, PINS.uv_linux.archive);
         assert_eq!(pick, Pick::File("uv-x86_64-unknown-linux-gnu/uv"));
         assert_eq!(linux().uv(), into.join("uv"));
+        assert_eq!(
+            stage(&plan(&linux()), "uv").clears,
+            None,
+            "it is written over"
+        );
     }
 
     #[test]
-    fn comfyui_and_its_nodes_are_unpacked_whole_with_the_models_in_comfyui() {
+    fn comfyui_and_its_nodes_are_unpacked_into_folders_emptied_first() {
         let plan = plan(&linux());
+        let comfyui = stage(&plan, "comfyui");
         assert_eq!(
-            stage(&plan, "comfyui").work,
+            comfyui.work,
             Work::Unpack {
-                archive: pins::COMFYUI,
+                archive: PINS.comfyui,
                 pick: Pick::Tree,
-                into: PathBuf::from("/data/image-desk/comfyui"),
+                into: linux().comfyui(),
             }
         );
+        assert_eq!(comfyui.clears, Some(linux().comfyui()));
+        let node = stage(&plan, "ComfyUI-GGUF");
+        let folder = PathBuf::from("/data/image-desk/comfyui/custom_nodes/ComfyUI-GGUF");
         assert_eq!(
-            stage(&plan, "ComfyUI-GGUF").work,
+            node.work,
             Work::Unpack {
-                archive: NODES[0].archive,
+                archive: PINS.nodes[0].archive,
                 pick: Pick::Tree,
-                into: PathBuf::from("/data/image-desk/comfyui/custom_nodes/ComfyUI-GGUF"),
+                into: folder.clone(),
             }
         );
-        assert_eq!(
-            linux().models(),
-            PathBuf::from("/data/image-desk/comfyui/models")
-        );
+        assert_eq!(node.clears, Some(folder));
+        assert_eq!(node.after, ["comfyui"], "it lies in ComfyUI's folder");
     }
 
     #[test]
     fn python_and_its_environment_are_made_by_uv_in_the_install_folder() {
         let plan = plan(&linux());
+        let python = stage(&plan, "python");
         assert_eq!(
-            uv_args(stage(&plan, "python")),
+            uv_args(python),
             ["python", "install", "3.12.14", "--no-bin", "--no-registry"]
         );
+        assert_eq!(python.clears, Some(linux().pythons()));
+        let venv = stage(&plan, "venv");
         assert_eq!(
-            uv_args(stage(&plan, "venv")),
+            uv_args(venv),
             [
                 "venv",
                 "--python",
@@ -533,6 +781,7 @@ mod tests {
                 "/data/image-desk/venv"
             ]
         );
+        assert_eq!(venv.after, ["python"]);
         let env: Vec<_> = linux()
             .uv_env()
             .into_iter()
@@ -556,35 +805,55 @@ mod tests {
     }
 
     #[test]
-    fn pytorch_for_cuda_and_the_packages_go_into_the_environment() {
+    fn pytorch_and_the_packages_are_installed_from_their_locks_alone() {
         let plan = plan(&linux());
+        let lock = |name: &str| PathBuf::from("/data/image-desk/downloads").join(name);
+        let torch = stage(&plan, "torch");
         assert_eq!(
-            uv_args(stage(&plan, "torch")),
+            uv_args(torch),
             [
                 "pip",
                 "install",
                 "--python",
                 "/data/image-desk/venv/bin/python",
+                "--require-hashes",
+                "--no-deps",
                 "--index-url",
                 "https://download.pytorch.org/whl/cu130",
-                "torch==2.14.1+cu130",
-                "torchvision==0.29.1+cu130",
-                "torchaudio==2.11.0+cu130",
+                "--extra-index-url",
+                "https://pypi.org/simple",
+                "--index-strategy",
+                "unsafe-best-match",
+                "-r",
+                "/data/image-desk/downloads/torch.txt",
             ]
         );
+        let Work::Uv { files, .. } = &torch.work else {
+            unreachable!()
+        };
+        assert_eq!(*files, [(lock("torch.txt"), PINS.torch_lock)]);
+        assert_eq!(torch.after, ["venv"]);
+
+        let packages = stage(&plan, "packages");
         assert_eq!(
-            uv_args(stage(&plan, "packages")),
+            uv_args(packages),
             [
                 "pip",
                 "install",
                 "--python",
                 "/data/image-desk/venv/bin/python",
+                "--require-hashes",
+                "--no-deps",
                 "-r",
-                "/data/image-desk/comfyui/requirements.txt",
-                "-r",
-                "/data/image-desk/comfyui/custom_nodes/ComfyUI-GGUF/requirements.txt",
+                "/data/image-desk/downloads/packages.txt",
             ]
         );
+        let Work::Uv { files, .. } = &packages.work else {
+            unreachable!()
+        };
+        assert_eq!(*files, [(lock("packages.txt"), PINS.packages_lock)]);
+        assert_eq!(packages.after, ["venv"]);
+
         let windows = super::plan(&windows());
         let python = &uv_args(stage(&windows, "torch"))[3];
         assert_eq!(
@@ -597,79 +866,160 @@ mod tests {
     }
 
     #[test]
-    fn with_no_marks_it_begins_at_the_first_stage_and_with_all_it_is_done() {
+    fn a_mark_names_the_pins_of_the_stage_and_of_those_it_builds_on() {
         let plan = plan(&linux());
-        assert_eq!(plan.first_pending(|_| None), Some(0));
-        let marks: Vec<_> = plan.marks();
-        assert_eq!(marks.len(), plan.stages.len());
-        let all = |id: &str| {
-            let at = plan.stages.iter().position(|stage| stage.id == id)?;
-            Some(marks[at].clone())
-        };
-        assert_eq!(plan.first_pending(all), None);
-    }
-
-    #[test]
-    fn after_a_stop_it_goes_on_from_the_first_stage_without_its_mark() {
-        let plan = plan(&linux());
-        let marks = plan.marks();
-        // stopped while PyTorch was being installed: the stages before it are done
-        let torch = plan
-            .stages
-            .iter()
-            .position(|stage| stage.id == "torch")
-            .unwrap();
-        let kept = |id: &str| {
-            let at = plan.stages.iter().position(|stage| stage.id == id)?;
-            (at < torch).then(|| marks[at].clone())
-        };
-        assert_eq!(plan.first_pending(kept), Some(torch));
-
-        // a mark that is there after one missing does not count
-        let gap = |id: &str| {
-            let at = plan.stages.iter().position(|stage| stage.id == id)?;
-            (at != 1).then(|| marks[at].clone())
-        };
-        assert_eq!(plan.first_pending(gap), Some(1));
-
-        // nor does one that holds anything else
-        assert_eq!(plan.first_pending(|_| Some("done".to_owned())), Some(0));
-    }
-
-    #[test]
-    fn a_stage_changed_is_done_again_with_every_stage_after_it() {
-        let before = plan(&linux());
-        let marks = before.marks();
-        let kept = |id: &str| {
-            let at = before.stages.iter().position(|stage| stage.id == id)?;
-            Some(marks[at].clone())
-        };
-        let mut after = before.clone();
-        let venv = after
-            .stages
-            .iter()
-            .position(|stage| stage.id == "venv")
-            .unwrap();
-        after.stages[venv].work = uv(["venv", "--python", "3.13.0"]);
-        assert_eq!(after.first_pending(kept), Some(venv));
-        let changed = after.marks();
-        assert_eq!(
-            changed[..venv],
-            marks[..venv],
-            "the stages before are as they were"
-        );
-        for at in venv..marks.len() {
-            assert_ne!(changed[at], marks[at], "{}", after.stages[at].id);
+        let node = plan.mark(at(&plan, "ComfyUI-GGUF"));
+        assert_eq!(node.lines().count(), 2, "{node}");
+        for text in [
+            "comfyui: ",
+            "v0.47.1",
+            PINS.comfyui.sha256,
+            "ComfyUI-GGUF: ",
+            PINS.nodes[0].archive.sha256,
+        ] {
+            assert!(node.contains(text), "{text} in {node}");
         }
-
-        // another install folder is another install
-        let elsewhere = plan(&Layout::new(PathBuf::from("/elsewhere"), System::Unix));
-        assert_eq!(elsewhere.first_pending(kept), Some(0));
+        let torch = plan.mark(at(&plan, "torch"));
+        for text in [
+            "python: Python 3.12.14",
+            "venv: ",
+            "/data/image-desk/venv",
+            "torch: ",
+            "torch==2.14.1+cu130",
+            &sha256(PINS.torch_lock),
+        ] {
+            assert!(torch.contains(text), "{text} in {torch}");
+        }
+        assert!(!torch.contains("comfyui"), "{torch}");
+        let packages = plan.mark(at(&plan, "packages"));
+        assert!(packages.contains(&sha256(PINS.packages_lock)), "{packages}");
+        assert!(
+            plan.mark(at(&plan, "uv"))
+                .contains(PINS.uv_linux.archive.sha256)
+        );
     }
 
     #[test]
-    fn comfyui_starts_from_its_folder_in_the_environment_on_this_machine_alone() {
-        let launch = launch(&linux(), 8190);
+    fn with_no_marks_everything_is_to_do_and_with_all_nothing() {
+        let plan = plan(&linux());
+        let all: Vec<_> = (0..plan.stages.len()).collect();
+        assert_eq!(plan.pending(|_| None), all);
+        assert_eq!(plan.installed(|_| None), Installed::Nothing);
+        assert_eq!(plan.states(|_| None), vec![State::Missing; all.len()]);
+        assert_eq!(plan.pending(done(&plan)), Vec::<usize>::new());
+        assert_eq!(plan.installed(done(&plan)), Installed::Whole);
+        // a mark of anything else does not count
+        assert_eq!(plan.pending(|_| Some("done".to_owned())), all);
+    }
+
+    #[test]
+    fn after_a_stop_the_stages_not_finished_and_those_built_on_them_are_done() {
+        let plan = plan(&linux());
+        let marks = done(&plan);
+        // stopped while PyTorch was being installed
+        let stopped = |id: &str| (id != "torch").then(|| marks(id)).flatten();
+        assert_eq!(named(&plan, &plan.pending(stopped)), ["torch"]);
+        assert_eq!(plan.installed(stopped), Installed::Partly);
+
+        // the environment was made anew: what was installed into it is installed again
+        let venv = |id: &str| (id != "venv").then(|| marks(id)).flatten();
+        assert_eq!(
+            named(&plan, &plan.pending(venv)),
+            ["venv", "torch", "packages"]
+        );
+
+        // ComfyUI was unpacked anew: its custom node is unpacked into it again
+        let comfyui = |id: &str| (id != "comfyui").then(|| marks(id)).flatten();
+        assert_eq!(
+            named(&plan, &plan.pending(comfyui)),
+            ["comfyui", "ComfyUI-GGUF"]
+        );
+    }
+
+    #[test]
+    fn a_pin_changed_has_its_stage_and_those_built_on_it_done_again_alone() {
+        let before = plan(&linux());
+        let marks = done(&before);
+        let changed = |pins: Pins| {
+            let after = plan_of(&linux(), &pins);
+            let states = after.states(&marks);
+            (
+                named(&after, &after.pending(&marks)),
+                states,
+                after.installed(&marks),
+            )
+        };
+
+        let (pending, states, installed) = changed(Pins {
+            comfyui_version: "v0.48.0",
+            comfyui: Archive {
+                url: "https://example.com/v0.48.0.zip",
+                ..PINS.comfyui
+            },
+            ..PINS
+        });
+        assert_eq!(pending, ["comfyui", "ComfyUI-GGUF"]);
+        assert_eq!(states[1], State::Changed);
+        assert_eq!(installed, Installed::Outdated);
+
+        let (pending, ..) = changed(Pins {
+            torch_lock: "# another lock\n",
+            ..PINS
+        });
+        assert_eq!(pending, ["torch"]);
+
+        let (pending, ..) = changed(Pins {
+            packages_lock: "# another lock\n",
+            ..PINS
+        });
+        assert_eq!(pending, ["packages"]);
+
+        let (pending, ..) = changed(Pins {
+            python: "3.12.15",
+            ..PINS
+        });
+        assert_eq!(pending, ["python", "venv", "torch", "packages"]);
+
+        let (pending, ..) = changed(Pins {
+            uv_linux: Uv {
+                archive: Archive {
+                    sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+                    ..PINS.uv_linux.archive
+                },
+                ..PINS.uv_linux
+            },
+            ..PINS
+        });
+        assert_eq!(pending, ["uv"]);
+
+        // a mark missing besides one changed: not finished
+        let after = plan_of(
+            &linux(),
+            &Pins {
+                python: "3.12.15",
+                ..PINS
+            },
+        );
+        let gap = |id: &str| (id != "packages").then(|| marks(id)).flatten();
+        assert_eq!(after.installed(gap), Installed::Partly);
+    }
+
+    #[test]
+    fn another_install_folder_is_another_environment() {
+        let here = plan(&linux());
+        let marks = done(&here);
+        let elsewhere = plan(&Layout::new(PathBuf::from("/elsewhere"), System::Unix));
+        assert_eq!(
+            named(&elsewhere, &elsewhere.pending(marks)),
+            ["venv", "torch", "packages"],
+            "the environment names where its Python is"
+        );
+    }
+
+    #[test]
+    fn comfyui_starts_with_the_models_and_its_data_apart_on_this_machine_alone() {
+        let layout = linux();
+        let launch = launch(&layout, 8190);
         assert_eq!(
             launch.run.program,
             PathBuf::from("/data/image-desk/venv/bin/python")
@@ -690,9 +1040,21 @@ mod tests {
                 "--port",
                 "8190",
                 "--disable-auto-launch",
+                "--extra-model-paths-config",
+                "/data/image-desk/extra_model_paths.yaml",
+                "--user-directory",
+                "/data/image-desk/comfyui-data/user",
+                "--input-directory",
+                "/data/image-desk/comfyui-data/input",
+                "--output-directory",
+                "/data/image-desk/comfyui-data/output",
+                "--temp-directory",
+                "/data/image-desk/comfyui-data",
+                "--previews-directory",
+                "/data/image-desk/comfyui-data/previews",
             ]
         );
-        assert_eq!(launch.run.dir, PathBuf::from("/data/image-desk/comfyui"));
+        assert_eq!(launch.run.dir, layout.comfyui());
         assert_eq!(launch.url, "http://127.0.0.1:8190");
         assert_eq!(
             launch.log,
@@ -707,12 +1069,50 @@ mod tests {
                 "{expected:?}"
             );
         }
+        assert_eq!(launch.files, [(layout.model_paths(), model_paths(&layout))]);
+        // the user folder has to be there; and every folder of a catalog file
+        for folder in [
+            "comfyui-data/user",
+            "comfyui-data/input",
+            "comfyui-data/output",
+            "models/diffusion_models",
+            "models/text_encoders",
+            "models/vae_approx",
+            "models/checkpoints",
+            "models/loras",
+        ] {
+            assert!(
+                launch.folders.contains(&layout.root().join(folder)),
+                "{folder}"
+            );
+        }
         assert_eq!(
             super::launch(&windows(), 8188).run.program,
             PathBuf::from(r"D:\image-desk")
                 .join("venv")
                 .join("Scripts")
                 .join("python.exe")
+        );
+    }
+
+    #[test]
+    fn comfyui_is_told_the_folder_of_every_role_in_the_models_folder_first() {
+        let yaml = model_paths(&linux());
+        let parsed: serde_norway::Value = serde_norway::from_str(&yaml).unwrap();
+        let entry = &parsed["image-desk"];
+        assert_eq!(entry["base_path"].as_str(), Some("/data/image-desk/models"));
+        assert_eq!(entry["is_default"].as_bool(), Some(true));
+        for role in Role::ALL {
+            for folder in folders(role) {
+                assert_eq!(entry[*folder].as_str(), Some(*folder), "{folder}");
+            }
+        }
+        // a path with a quote in it stays one path
+        let odd = Layout::new(PathBuf::from("/data/it's here"), System::Unix);
+        let parsed: serde_norway::Value = serde_norway::from_str(&model_paths(&odd)).unwrap();
+        assert_eq!(
+            parsed["image-desk"]["base_path"].as_str(),
+            Some("/data/it's here/models")
         );
     }
 }

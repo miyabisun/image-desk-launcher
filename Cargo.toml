@@ -14,6 +14,7 @@ gpui = { package = "gpui-pre", version = "=0.3.11" }
 # On Linux, windows on X11 and Wayland and the real text system: without them the launcher could
 # only run headless there.
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["wayland", "x11"] }
+image-desk-catalog = { path = "../catalog" }
 image-desk-paths = { path = "../paths" }
 # What the threads that install and run ComfyUI tell the window.
 async-channel = "2.5.0"
