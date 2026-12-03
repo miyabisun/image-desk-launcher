@@ -1,0 +1,317 @@
+//! ComfyUI running: started from its environment, what it writes out kept in its log and told to
+//! the window, asked whether it answers until it does, and watched until it ends, on its own or
+//! when it is stopped.
+
+use std::{
+    fs::OpenOptions,
+    io::Write as _,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use super::{
+    lines,
+    phase::Event,
+    plan::Launch,
+    process::{Process, describe},
+};
+
+/// How long ComfyUI has to end once asked before it is ended at once.
+const GRACE: Duration = Duration::from_secs(10);
+/// How often it is looked at to see whether it has ended.
+const LOOK: Duration = Duration::from_millis(200);
+/// How often it is asked whether it answers, until it does.
+const ASK: Duration = Duration::from_millis(500);
+
+/// ComfyUI started.
+pub struct Running {
+    process: Arc<Mutex<Process>>,
+    id: u32,
+}
+
+/// Starts ComfyUI as `launch` says, telling `tell` each line it writes out, when it answers and
+/// when it ends.
+///
+/// # Errors
+///
+/// When its log cannot be written or it cannot be started.
+pub fn start(
+    launch: &Launch,
+    tell: impl Fn(Event) + Send + Sync + 'static,
+) -> Result<Running, String> {
+    let at = |error: std::io::Error| format!("{}: {error}", launch.log.display());
+    if let Some(folder) = launch.log.parent() {
+        std::fs::create_dir_all(folder).map_err(at)?;
+    }
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&launch.log)
+        .map_err(at)?;
+    let _ = writeln!(log, "== start {}", launch.url);
+    let (process, stdout, stderr) = Process::spawn(&launch.run)
+        .map_err(|error| format!("{} を起動できません: {error}", launch.run.program.display()))?;
+    let id = process.id();
+    let process = Arc::new(Mutex::new(process));
+    let log = Arc::new(Mutex::new(log));
+    let tell = Arc::new(tell);
+    let note = {
+        let (log, tell) = (Arc::clone(&log), Arc::clone(&tell));
+        move |line: String| {
+            let _ = writeln!(lock(&log), "{line}");
+            tell(Event::Log(line));
+        }
+    };
+    for output in [
+        Box::new(stdout) as Box<dyn std::io::Read + Send>,
+        Box::new(stderr),
+    ] {
+        let note = note.clone();
+        std::thread::spawn(move || lines::read(output, note));
+    }
+    let ended = Arc::new(AtomicBool::new(false));
+    {
+        let (process, ended, tell) = (Arc::clone(&process), Arc::clone(&ended), Arc::clone(&tell));
+        std::thread::spawn(move || {
+            let how = loop {
+                std::thread::sleep(LOOK);
+                match lock(&process).try_wait() {
+                    Ok(None) => {}
+                    Ok(Some(status)) => break describe(status),
+                    Err(error) => break error.to_string(),
+                }
+            };
+            ended.store(true, Ordering::Relaxed);
+            let _ = writeln!(lock(&log), "== ended: {how}");
+            tell(Event::Exited(how));
+        });
+    }
+    let url = format!("{}/system_stats", launch.url);
+    std::thread::spawn(move || {
+        // long enough for an answer ComfyUI gives late while it is still starting
+        let Ok(client) = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+        else {
+            return;
+        };
+        while !ended.load(Ordering::Relaxed) {
+            let answers = client
+                .get(&url)
+                .send()
+                .is_ok_and(|response| response.status().is_success());
+            if answers {
+                tell(Event::Answered);
+                return;
+            }
+            std::thread::sleep(ASK);
+        }
+    });
+    Ok(Running { process, id })
+}
+
+/// The value behind `mutex`, also after a thread that held it panicked.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Running {
+    /// The id of ComfyUI's process.
+    #[must_use]
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Asks ComfyUI to end, and ends it at once if it has not after a while.
+    pub fn stop(&self) {
+        lock(&self.process).stop();
+        let process = Arc::clone(&self.process);
+        std::thread::spawn(move || {
+            std::thread::sleep(GRACE);
+            // nothing, once it has ended
+            lock(&process).kill();
+        });
+    }
+
+    /// Ends ComfyUI at once: as the launcher quits.
+    pub fn kill(&self) {
+        lock(&self.process).kill();
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::{path::PathBuf, time::Instant};
+
+    use super::*;
+    use crate::comfyui::{plan::Run, testing::Server};
+
+    struct Watch {
+        events: Arc<Mutex<Vec<Event>>>,
+    }
+
+    impl Watch {
+        fn new() -> (Self, impl Fn(Event) + Send + Sync + 'static) {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&events);
+            (Self { events }, move |event| {
+                sink.lock().unwrap().push(event);
+            })
+        }
+
+        /// Waits for an event `wanted` picks.
+        fn until(&self, what: &str, wanted: impl Fn(&Event) -> bool) -> Event {
+            let begun = Instant::now();
+            loop {
+                if let Some(event) = self
+                    .events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|event| wanted(event))
+                {
+                    return event.clone();
+                }
+                assert!(
+                    begun.elapsed() < Duration::from_secs(20),
+                    "{what}: {:?}",
+                    self.events.lock().unwrap()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn exited(&self) -> String {
+            match self.until("it ends", |event| matches!(event, Event::Exited(_))) {
+                Event::Exited(how) => how,
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn shell(dir: &std::path::Path, script: &str, url: String) -> Launch {
+        Launch {
+            run: Run {
+                program: PathBuf::from("/bin/sh"),
+                args: vec!["-c".into(), script.into()],
+                dir: dir.to_path_buf(),
+                env: Vec::new(),
+            },
+            url,
+            log: dir.join("logs").join("comfyui.log"),
+        }
+    }
+
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only asks whether the process is there.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[test]
+    fn comfyui_that_answers_and_is_ended_from_outside_has_crashed() {
+        let server = Server::start(vec![("/system_stats", b"{}".to_vec())]);
+        let dir = tempfile::tempdir().unwrap();
+        let launch = shell(
+            dir.path(),
+            "echo 'loading 50%\rloading 100%'; exec sleep 300",
+            server.url(""),
+        );
+        let (watch, tell) = Watch::new();
+        let running = start(&launch, tell).unwrap();
+        watch.until("it answers", |event| *event == Event::Answered);
+        watch.until("its output", |event| {
+            *event == Event::Log("loading 100%".to_owned())
+        });
+        assert!(server.asked().iter().all(|path| path == "/system_stats"));
+
+        // SAFETY: the process is the sleep started above.
+        unsafe { libc::kill(i32::try_from(running.id()).unwrap(), libc::SIGKILL) };
+        assert_eq!(watch.exited(), "シグナル 9 で終了");
+        let log = std::fs::read_to_string(&launch.log).unwrap();
+        assert!(log.contains("loading 100%"), "{log}");
+        assert!(log.contains("シグナル 9 で終了"), "{log}");
+    }
+
+    #[test]
+    fn comfyui_that_ends_by_itself_is_told_with_its_code_and_was_never_answering() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = shell(
+            dir.path(),
+            "echo cannot load >&2; exit 3",
+            "http://127.0.0.1:1".to_owned(),
+        );
+        let (watch, tell) = Watch::new();
+        let _running = start(&launch, tell).unwrap();
+        assert_eq!(watch.exited(), "終了コード 3");
+        watch.until("its error", |event| {
+            *event == Event::Log("cannot load".to_owned())
+        });
+        assert!(!watch.events.lock().unwrap().contains(&Event::Answered));
+    }
+
+    #[test]
+    fn comfyui_stopped_ends_with_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("child.pid");
+        let script = format!(
+            "sleep 300 & echo $! > '{}'; echo started; wait",
+            pid.display()
+        );
+        let launch = shell(dir.path(), &script, "http://127.0.0.1:1".to_owned());
+        let (watch, tell) = Watch::new();
+        let running = start(&launch, tell).unwrap();
+        watch.until("it began", |event| {
+            *event == Event::Log("started".to_owned())
+        });
+        let child: i32 = std::fs::read_to_string(&pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(alive(child));
+        let begun = Instant::now();
+        running.stop();
+        assert_eq!(watch.exited(), "シグナル 15 で終了");
+        assert!(begun.elapsed() < GRACE, "it ended when asked");
+        let begun = Instant::now();
+        while alive(child) {
+            assert!(
+                begun.elapsed() < Duration::from_secs(5),
+                "what it started ended too"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn comfyui_that_does_not_end_when_asked_is_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = shell(
+            dir.path(),
+            "trap '' TERM; echo deaf; while :; do sleep 1; done",
+            "http://127.0.0.1:1".to_owned(),
+        );
+        let (watch, tell) = Watch::new();
+        let running = start(&launch, tell).unwrap();
+        watch.until("it began", |event| *event == Event::Log("deaf".to_owned()));
+        running.kill();
+        assert_eq!(watch.exited(), "シグナル 9 で終了");
+    }
+
+    #[test]
+    fn a_comfyui_that_cannot_be_started_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = shell(dir.path(), "", "http://127.0.0.1:1".to_owned());
+        launch.run.program = dir.path().join("venv/bin/python");
+        let (_watch, tell) = Watch::new();
+        let Err(why) = start(&launch, tell) else {
+            panic!("started");
+        };
+        assert!(why.contains("venv/bin/python"), "{why}");
+    }
+}

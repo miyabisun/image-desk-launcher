@@ -1,12 +1,88 @@
 //! The window as a user drives it: what it shows, what the folder picker and the choices change,
-//! and what is kept in the settings file for the next start.
+//! what is kept in the settings file for the next start, and how ComfyUI is installed, started
+//! and stopped, with a machine that does nothing but write down what it is asked and lets the
+//! test tell what happens.
 
-use std::path::{Path, PathBuf};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use image_desk_paths::System;
 
 use super::{Launcher, Places, bind_keys};
-use crate::settings::{Settings, ThemeChoice};
+use crate::{
+    comfyui::{
+        Machine, Stop, Tell,
+        phase::{Event, Outcome},
+        plan::{Launch, Layout, Plan, plan},
+    },
+    settings::{Settings, ThemeChoice},
+};
+
+/// A machine that writes down what it is asked: the test tells the window what happens through
+/// `tell`, and counts the stops.
+#[derive(Default)]
+struct Fake {
+    installs: RefCell<Vec<(Plan, Layout)>>,
+    starts: RefCell<Vec<Launch>>,
+    tell: RefCell<Option<Tell>>,
+    stops: Arc<AtomicUsize>,
+    kills: Arc<AtomicUsize>,
+    /// Why a start fails, if it does.
+    refuse: Option<String>,
+}
+
+struct Counted {
+    stops: Arc<AtomicUsize>,
+    kills: Arc<AtomicUsize>,
+}
+
+impl Stop for Counted {
+    fn stop(&self) {
+        self.stops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn kill(&self) {
+        self.kills.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Fake {
+    fn counted(&self) -> Box<dyn Stop> {
+        Box::new(Counted {
+            stops: Arc::clone(&self.stops),
+            kills: Arc::clone(&self.kills),
+        })
+    }
+
+    fn stops(&self) -> usize {
+        self.stops.load(Ordering::Relaxed)
+    }
+}
+
+impl Machine for Fake {
+    fn install(&self, plan: Plan, layout: Layout, tell: Tell) -> Box<dyn Stop> {
+        self.installs.borrow_mut().push((plan, layout));
+        *self.tell.borrow_mut() = Some(tell);
+        self.counted()
+    }
+
+    fn start(&self, launch: Launch, tell: Tell) -> Result<Box<dyn Stop>, String> {
+        self.starts.borrow_mut().push(launch);
+        if let Some(why) = &self.refuse {
+            return Err(why.clone());
+        }
+        *self.tell.borrow_mut() = Some(tell);
+        Ok(self.counted())
+    }
+}
 
 /// The places of a window in `dir`, apart from every other test's.
 fn places(dir: &Path) -> Places {
@@ -21,12 +97,23 @@ fn open<'a>(
     cx: &'a mut TestAppContext,
     places: &Places,
 ) -> (Entity<Launcher>, &'a mut VisualTestContext) {
+    open_with(cx, places, Rc::new(Fake::default()))
+}
+
+/// The window over what `places` keeps, as it opens, with `machine`.
+fn open_with<'a>(
+    cx: &'a mut TestAppContext,
+    places: &Places,
+    machine: Rc<Fake>,
+) -> (Entity<Launcher>, &'a mut VisualTestContext) {
     let (settings, trouble) = Settings::load(&places.settings);
     cx.update(bind_keys);
     let places = places.clone();
-    let (launcher, vcx) =
-        cx.add_window_view(move |window, cx| Launcher::new(places, settings, trouble, window, cx));
-    vcx.simulate_resize(size(px(600.), px(400.)));
+    let (launcher, vcx) = cx.add_window_view(move |window, cx| {
+        Launcher::new(places, settings, trouble, machine, window, cx)
+    });
+    // tall enough for every group to be on the screen
+    vcx.simulate_resize(size(px(640.), px(1000.)));
     vcx.run_until_parked();
     (launcher, vcx)
 }
@@ -182,12 +269,22 @@ fn closing_the_picker_changes_nothing_and_it_opens_again(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn the_keyboard_reaches_the_folder_picker(cx: &mut TestAppContext) {
+fn the_keyboard_reaches_the_install_and_the_folder_picker(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    // the buttons that cannot be used now are passed over
+    keys(vcx, "tab tab enter");
+    assert!(vcx.did_prompt_for_paths(), "Tab, Tab then Enter opens it");
+    pick(vcx, None);
+    assert!(fake.installs.borrow().is_empty());
+
+    let mut again = TestAppContext::single();
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(&mut again, &places, Rc::clone(&fake));
     keys(vcx, "tab enter");
-    assert!(vcx.did_prompt_for_paths(), "Tab then Enter opens it");
+    assert_eq!(fake.installs.borrow().len(), 1, "Tab then Enter installs");
 }
 
 #[gpui::test]
@@ -252,6 +349,10 @@ fn a_long_folder_wraps_inside_the_narrowest_window(cx: &mut TestAppContext) {
         "button-change-folder",
         "button-reset-folder",
         "choice-ダーク",
+        "button-install",
+        "button-start",
+        "button-stop",
+        "button-open-log",
     ] {
         let at = bounds(vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
         assert!(
@@ -259,4 +360,269 @@ fn a_long_folder_wraps_inside_the_narrowest_window(cx: &mut TestAppContext) {
             "{selector} lies inside the margins: {at:?}"
         );
     }
+}
+
+/// What the machine tells the window now.
+fn tell(fake: &Fake, vcx: &mut VisualTestContext, event: Event) {
+    let tell = fake.tell.borrow().clone().expect("something was begun");
+    tell(event);
+    vcx.run_until_parked();
+}
+
+fn layout_of(folder: &Path) -> Layout {
+    Layout::new(folder.to_path_buf(), System::this())
+}
+
+/// Leaves the marks of the first `done` stages of the install in `folder`, as an install that
+/// got so far does.
+fn installed(folder: &Path, done: usize) {
+    let layout = layout_of(folder);
+    let plan = plan(&layout);
+    std::fs::create_dir_all(layout.marks()).unwrap();
+    for (stage, mark) in plan.stages.iter().zip(plan.marks()).take(done) {
+        std::fs::write(layout.marks().join(stage.id), mark).unwrap();
+    }
+}
+
+fn whole() -> usize {
+    plan(&layout_of(Path::new("/any"))).stages.len()
+}
+
+#[gpui::test]
+fn comfyui_not_installed_can_be_installed_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(shows(vcx, "未導入") && shows(vcx, "導入"));
+    assert!(bounds(vcx, "progress-comfyui").is_none());
+    assert!(bounds(vcx, "log-comfyui").is_none(), "no empty log");
+    click(vcx, "button-start");
+    click(vcx, "button-stop");
+    assert!(fake.starts.borrow().is_empty(), "nothing to start");
+    assert_eq!(fake.stops(), 0);
+
+    click(vcx, "button-install");
+    let installs = fake.installs.borrow();
+    assert_eq!(installs.len(), 1);
+    let (plan_asked, layout) = &installs[0];
+    assert_eq!(layout.root(), places.default_folder);
+    assert_eq!(
+        *plan_asked,
+        plan(layout),
+        "the whole plan for the install folder"
+    );
+}
+
+#[gpui::test]
+fn an_install_shows_its_stage_progress_and_lines_and_ends_stopped(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-install");
+    tell(
+        &fake,
+        vcx,
+        Event::Stage {
+            index: 1,
+            total: 7,
+            label: "ComfyUI v0.47.1 の取得".to_owned(),
+        },
+    );
+    tell(
+        &fake,
+        vcx,
+        Event::Fetched {
+            done: 6_861_985,
+            total: 13_723_970,
+        },
+    );
+    assert!(shows(vcx, "導入中"));
+    assert!(shows(vcx, "2/7 ComfyUI v0.47.1 の取得（6.9 / 13.7 MB）"));
+    assert!(shows(vcx, "経過 0秒"));
+    let bar = bounds(vcx, "progress-comfyui").expect("the bar of progress");
+    assert!(bar.size.width > px(0.));
+    tell(
+        &fake,
+        vcx,
+        Event::Log("Resolved 30 packages in 1.2s".to_owned()),
+    );
+    assert!(bounds(vcx, "log-comfyui").is_some());
+    assert!(shows(vcx, "Resolved 30 packages in 1.2s"));
+
+    // nothing else is begun meanwhile, nor is the folder changed
+    click(vcx, "button-install");
+    click(vcx, "button-start");
+    click(vcx, "button-change-folder");
+    assert_eq!(fake.installs.borrow().len(), 1);
+    assert!(fake.starts.borrow().is_empty());
+    assert!(!vcx.did_prompt_for_paths());
+
+    installed(&places.default_folder, whole());
+    tell(&fake, vcx, Event::InstallEnded(Outcome::Done));
+    assert!(shows(vcx, "停止中"));
+    assert!(bounds(vcx, "progress-comfyui").is_none());
+    assert!(shows(vcx, "Resolved 30 packages in 1.2s"), "the lines stay");
+    click(vcx, "button-start");
+    assert_eq!(fake.starts.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn an_install_that_failed_says_why_and_goes_on_where_it_stopped(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-install");
+    installed(&places.default_folder, 3);
+    tell(
+        &fake,
+        vcx,
+        Event::InstallEnded(Outcome::Failed("つながりません".to_owned())),
+    );
+    assert!(shows(vcx, "未導入"));
+    assert!(shows(vcx, "導入できませんでした: つながりません"));
+    assert!(shows(vcx, "続きから導入"));
+    click(vcx, "button-install");
+    assert_eq!(fake.installs.borrow().len(), 2, "tried again");
+    assert!(
+        bounds(vcx, "trouble-comfyui").is_none(),
+        "until it fails again"
+    );
+}
+
+#[gpui::test]
+fn an_install_can_be_stopped_and_goes_on_later(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-install");
+    click(vcx, "button-stop");
+    assert_eq!(fake.stops(), 1);
+    assert!(shows(vcx, "停止しています"));
+    click(vcx, "button-stop");
+    assert_eq!(fake.stops(), 1, "once");
+    installed(&places.default_folder, 2);
+    tell(&fake, vcx, Event::InstallEnded(Outcome::Stopped));
+    assert!(shows(vcx, "未導入") && shows(vcx, "続きから導入"));
+    assert!(bounds(vcx, "trouble-comfyui").is_none(), "no failure");
+}
+
+#[gpui::test]
+fn comfyui_installed_is_started_answers_and_is_stopped(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(shows(vcx, "停止中"));
+    click(vcx, "button-install");
+    assert!(fake.installs.borrow().is_empty(), "installed already");
+
+    click(vcx, "button-start");
+    {
+        let starts = fake.starts.borrow();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].url, "http://127.0.0.1:8188");
+        assert_eq!(
+            starts[0].run.program,
+            layout_of(&places.default_folder).python()
+        );
+    }
+    assert!(shows(vcx, "起動中") && shows(vcx, "応答を待っています"));
+    tell(&fake, vcx, Event::Log("Starting server".to_owned()));
+    tell(&fake, vcx, Event::Answered);
+    assert!(shows(vcx, "http://127.0.0.1:8188 で応答しています"));
+    assert!(shows(vcx, "Starting server"));
+    click(vcx, "button-change-folder");
+    assert!(!vcx.did_prompt_for_paths(), "not while it runs");
+
+    click(vcx, "button-stop");
+    assert_eq!(fake.stops(), 1);
+    assert!(shows(vcx, "停止しています"));
+    tell(&fake, vcx, Event::Exited("シグナル 15 で終了".to_owned()));
+    assert!(shows(vcx, "停止中"));
+    assert!(!shows(vcx, "異常終了"));
+}
+
+#[gpui::test]
+fn comfyui_that_ends_on_its_own_is_shown_crashed_and_can_be_started_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-start");
+    tell(&fake, vcx, Event::Answered);
+    let earlier = fake.tell.borrow().clone().unwrap();
+    tell(&fake, vcx, Event::Exited("シグナル 9 で終了".to_owned()));
+    assert!(shows(vcx, "異常終了") && shows(vcx, "シグナル 9 で終了"));
+    click(vcx, "button-start");
+    assert_eq!(fake.starts.borrow().len(), 2);
+    assert!(shows(vcx, "起動中"));
+
+    // what the run before tells late changes nothing
+    earlier(Event::Exited("終了コード 1".to_owned()));
+    vcx.run_until_parked();
+    assert!(shows(vcx, "起動中"));
+}
+
+#[gpui::test]
+fn a_start_refused_says_why(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake {
+        refuse: Some("python がありません".to_owned()),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-start");
+    assert!(shows(vcx, "停止中"));
+    assert!(shows(vcx, "起動できませんでした: python がありません"));
+}
+
+#[gpui::test]
+fn comfyui_answers_on_the_port_kept_in_the_settings(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
+    std::fs::write(&places.settings, "comfyui_port: 8190\n").unwrap();
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-start");
+    assert_eq!(fake.starts.borrow()[0].url, "http://127.0.0.1:8190");
+    tell(&fake, vcx, Event::Answered);
+    assert!(shows(vcx, "http://127.0.0.1:8190 で応答しています"));
+}
+
+#[gpui::test]
+fn another_install_folder_shows_how_far_comfyui_is_installed_there(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    installed(&picked, whole());
+    let (_, vcx) = open(cx, &places);
+    assert!(shows(vcx, "未導入"));
+    click(vcx, "button-change-folder");
+    pick(vcx, Some(&picked));
+    assert!(shows(vcx, "停止中"));
+    click(vcx, "button-reset-folder");
+    assert!(shows(vcx, "未導入"));
+}
+
+#[gpui::test]
+fn comfyui_ends_with_the_launcher(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-start");
+    cx.update(gpui::App::shutdown);
+    assert_eq!(fake.kills.load(Ordering::Relaxed), 1);
 }

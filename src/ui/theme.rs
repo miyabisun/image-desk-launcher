@@ -5,6 +5,7 @@ use gpui::{Hsla, Pixels, WindowAppearance, px, rgb, rgba};
 
 use crate::settings::ThemeChoice;
 
+pub const SP_1: Pixels = px(4.);
 pub const SP_2: Pixels = px(8.);
 pub const SP_3: Pixels = px(12.);
 pub const SP_4: Pixels = px(16.);
@@ -17,6 +18,11 @@ pub const FS_TITLE: Pixels = px(17.);
 pub const FS_BODY: Pixels = px(16.);
 pub const FS_LABEL: Pixels = px(15.);
 pub const FS_SM: Pixels = px(14.);
+
+/// The bar of progress: 8px high.
+pub const PROGRESS_HEIGHT: Pixels = px(8.);
+/// The box of log lines shows about eight lines of body-sm, then scrolls.
+pub const LOG_HEIGHT: Pixels = px(184.);
 
 /// The padding of a button: 8px above and below, 14px at the sides.
 pub const BUTTON_PAD_Y: Pixels = px(8.);

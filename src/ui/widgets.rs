@@ -1,13 +1,16 @@
-//! The parts of the window: a group with its heading, buttons, a choice among several, and the
-//! lines that tell a failure. Each carries a debug selector the window's tests find it by.
+//! The parts of the window: a group with its heading, buttons, a choice among several, a bar of
+//! progress, a box of log lines, and the lines that tell a failure. Each carries a debug
+//! selector the window's tests find it by.
 
 use gpui::{
-    Div, FontWeight, InteractiveElement as _, ParentElement as _, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Toggled, div, prelude::FluentBuilder as _,
+    Div, FontWeight, InteractiveElement as _, ParentElement as _, Role, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
+    prelude::FluentBuilder as _, relative,
 };
 
 use super::theme::{
-    BUTTON_PAD_X, BUTTON_PAD_Y, FS_LABEL, FS_SM, FS_TITLE, RADIUS_SM, SP_2, SP_3, Theme,
+    BUTTON_PAD_X, BUTTON_PAD_Y, FS_LABEL, FS_SM, FS_TITLE, LOG_HEIGHT, PROGRESS_HEIGHT, RADIUS_SM,
+    SP_2, SP_3, Theme,
 };
 
 /// A piece of text that the window's tests can find (`text:<the text>`).
@@ -63,7 +66,7 @@ pub fn button(theme: &Theme, id: &str, label: &str, enabled: bool) -> Stateful<D
         .text_size(FS_LABEL)
         .font_weight(FontWeight::MEDIUM)
         .line_height(gpui::relative(1.2))
-        .child(label.to_owned());
+        .child(text(label.to_owned()));
     if enabled {
         button
             .tab_index(0)
@@ -111,7 +114,7 @@ pub fn choice(theme: &Theme, id: &str, label: &str, chosen: bool) -> Stateful<Di
                     .focus_visible(move |s| s.border_color(focused))
             }
         })
-        .child(label.to_owned())
+        .child(text(label.to_owned()))
 }
 
 /// A failure, in the danger colour: what went wrong and with what.
@@ -141,4 +144,54 @@ pub fn note(theme: &Theme, message: &str) -> Div {
         .line_height(gpui::relative(1.5))
         .text_color(theme.muted)
         .child(text(message.to_owned()))
+}
+
+/// How much of a task is done (from 0 to 1): the accent over a track in the border's colour.
+pub fn progress(theme: &Theme, id: &str, done: f32) -> Stateful<Div> {
+    let selector = format!("progress-{id}");
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .role(Role::ProgressIndicator)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(1.)
+        .aria_numeric_value(f64::from(done))
+        .w_full()
+        .h(PROGRESS_HEIGHT)
+        .rounded(RADIUS_SM)
+        .bg(theme.border)
+        .child(
+            div()
+                .h_full()
+                .w(relative(done.clamp(0., 1.)))
+                .rounded(RADIUS_SM)
+                .bg(theme.accent),
+        )
+}
+
+/// The last lines a program wrote out, oldest first, in a box that scrolls with `scroll`.
+pub fn log<'a>(
+    theme: &Theme,
+    id: &str,
+    lines: impl Iterator<Item = &'a str>,
+    scroll: &ScrollHandle,
+) -> Stateful<Div> {
+    let selector = format!("log-{id}");
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .role(Role::Log)
+        .track_scroll(scroll)
+        .overflow_y_scroll()
+        .max_h(LOG_HEIGHT)
+        .px(SP_3)
+        .py(SP_2)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(RADIUS_SM)
+        .bg(theme.surface_raised)
+        .text_size(FS_SM)
+        .line_height(relative(1.5))
+        .text_color(theme.muted)
+        .children(lines.map(|line| text(line.to_owned())))
 }

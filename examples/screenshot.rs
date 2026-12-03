@@ -8,13 +8,35 @@
 //! `launcher-light.png` (Kinari, a folder chosen on another drive) and `launcher-narrow.png`
 //! (Sumi at the smallest size, with a long folder and a settings file that could not be read).
 
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
+use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
 
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 use image_desk_launcher::{
+    comfyui::{
+        Machine, Stop, Tell,
+        plan::{Launch, Layout, Plan},
+    },
     settings::{Settings, ThemeChoice},
     ui::{Launcher, Places},
 };
+
+/// Nothing is installed or started in the pictures.
+struct Idle;
+
+impl Stop for Idle {
+    fn stop(&self) {}
+    fn kill(&self) {}
+}
+
+impl Machine for Idle {
+    fn install(&self, _: Plan, _: Layout, _: Tell) -> Box<dyn Stop> {
+        Box::new(Idle)
+    }
+
+    fn start(&self, _: Launch, _: Tell) -> Result<Box<dyn Stop>, String> {
+        Err("not in a picture".to_owned())
+    }
+}
 
 struct Shot {
     file: &'static str,
@@ -85,6 +107,7 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
         let settings = Settings {
             theme: shot.theme,
             install_folder: shot.install_folder.map(PathBuf::from),
+            ..Settings::default()
         };
         let places = places.clone();
         let window = cx.open_window(size(px(shot.width), px(shot.height)), |window, cx| {
@@ -93,6 +116,7 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
                     places,
                     settings,
                     shot.settings_trouble.map(str::to_owned),
+                    Rc::new(Idle),
                     window,
                     cx,
                 )

@@ -1,6 +1,7 @@
 //! What the user chose in the launcher, kept for the next start in its settings file
-//! (`image_desk_paths::launcher`): the theme and the folder the desk is installed into. The
-//! launcher alone writes the file; a file that is missing means the defaults.
+//! (`image_desk_paths::launcher`): the theme, the folder the desk is installed into and the port
+//! ComfyUI answers on. The launcher alone writes the file; a file that is missing means the
+//! defaults.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,10 @@ impl ThemeChoice {
     ];
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The port ComfyUI answers on unless another is set: its own default.
+pub const COMFYUI_PORT: u16 = 8188;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeChoice,
@@ -33,6 +37,27 @@ pub struct Settings {
     /// (`image_desk_paths::install`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install_folder: Option<PathBuf>,
+    /// The port ComfyUI answers on, on this machine alone.
+    #[serde(skip_serializing_if = "is_default_port")]
+    pub comfyui_port: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::default(),
+            install_folder: None,
+            comfyui_port: COMFYUI_PORT,
+        }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+fn is_default_port(port: &u16) -> bool {
+    *port == COMFYUI_PORT
 }
 
 impl Settings {
@@ -53,6 +78,9 @@ impl Settings {
                 "install_folder: {} is not an absolute path",
                 folder.display()
             ));
+        }
+        if settings.comfyui_port == 0 {
+            return Err("comfyui_port: 0 is no port to answer on".to_owned());
         }
         Ok(settings)
     }
@@ -127,12 +155,31 @@ mod tests {
         let chosen = Settings {
             theme: ThemeChoice::Dark,
             install_folder: Some(folder),
+            comfyui_port: 8190,
         };
         let text = serde_norway::to_string(&chosen).unwrap();
         assert_eq!(Settings::parse(&text), Ok(chosen), "{text}");
         assert_eq!(
             Settings::parse("theme: light\n").map(|s| s.theme),
             Ok(ThemeChoice::Light)
+        );
+    }
+
+    #[test]
+    fn the_port_of_comfyui_is_its_own_unless_another_is_set() {
+        assert_eq!(Settings::default().comfyui_port, 8188);
+        assert_eq!(
+            Settings::parse("comfyui_port: 8190\n").map(|s| s.comfyui_port),
+            Ok(8190)
+        );
+        for port in ["0", "70000", "http"] {
+            let error = Settings::parse(&format!("comfyui_port: {port}\n")).unwrap_err();
+            assert!(error.contains("comfyui_port"), "{port}: {error}");
+        }
+        let text = serde_norway::to_string(&Settings::default()).unwrap();
+        assert!(
+            !text.contains("comfyui_port"),
+            "the default is not written: {text}"
         );
     }
 
@@ -187,6 +234,7 @@ mod tests {
         let chosen = Settings {
             theme: ThemeChoice::Light,
             install_folder: Some(dir.path().join("desk")),
+            ..Settings::default()
         };
         chosen.save(&path).unwrap();
         assert_eq!(Settings::load(&path), (chosen.clone(), None));
