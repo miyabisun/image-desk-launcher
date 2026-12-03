@@ -76,6 +76,9 @@ const INSTALL_NOTE: &str =
 pub struct Places {
     pub settings: PathBuf,
     pub default_folder: PathBuf,
+    /// The settings file of the image-desk server, which the launcher writes what it keeps
+    /// for the server into.
+    pub server_settings: PathBuf,
 }
 
 impl Places {
@@ -87,13 +90,14 @@ impl Places {
     /// does (`APPDATA` and `LOCALAPPDATA`, or `HOME`).
     #[must_use]
     pub fn of_this_user() -> Self {
-        use image_desk_paths::{System, install, launcher};
+        use image_desk_paths::{System, config, install, launcher};
 
         let system = System::this();
         let var = |key: &str| std::env::var_os(key);
         Self {
             settings: launcher(system, var).expect("the environment names a settings folder"),
             default_folder: install(system, var).expect("the environment names a data folder"),
+            server_settings: config(system, var).expect("the environment names a settings folder"),
         }
     }
 }
@@ -128,6 +132,8 @@ pub struct Launcher {
     dragging: Option<(Pixels, f32)>,
     /// Why the settings file could not be read or kept, while it lasts.
     settings_trouble: Option<String>,
+    /// Why the settings file of the server could not be written, while it lasts.
+    server_trouble: Option<String>,
     /// Why the folder chosen last was not taken.
     folder_trouble: Option<String>,
     /// Whether the folder picker is open.
@@ -136,6 +142,8 @@ pub struct Launcher {
     added: Vec<(String, Listed)>,
     /// An added catalog the user is asked about before it is taken out.
     dropping: Option<models::Dropping>,
+    /// What has been written into the log of the models of why catalogs were left out.
+    logged: std::collections::BTreeSet<String>,
     /// The built-in catalog with the added ones joined, and how each of those went.
     catalog: Catalog,
     joined: Vec<Joined>,
@@ -219,10 +227,12 @@ impl Launcher {
             settings_trouble: settings_trouble.map(|error| {
                 format!("設定を読み込めなかったため、既定の設定で開いています: {error}")
             }),
+            server_trouble: None,
             folder_trouble: None,
             choosing: false,
             added: Vec::new(),
             dropping: None,
+            logged: std::collections::BTreeSet::new(),
             catalog: Catalog::default(),
             joined: Vec::new(),
             shelf: Shelf::default(),
@@ -258,6 +268,7 @@ impl Launcher {
         self.removing = None;
         self.dropping = None;
         self.look_at_models();
+        self.tell_server();
     }
 
     /// How far ComfyUI is installed in the install folder.
@@ -837,6 +848,11 @@ impl Render for Launcher {
                         self.settings_trouble
                             .clone()
                             .map(|message| trouble(&theme, "settings", message)),
+                    )
+                    .children(
+                        self.server_trouble
+                            .clone()
+                            .map(|message| trouble(&theme, "server-settings", message)),
                     )
                     .child(self.comfyui_group(&theme, cx))
                     .child(self.models_group(&theme, window, cx))

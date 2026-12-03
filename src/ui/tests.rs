@@ -54,7 +54,15 @@ struct Fake {
 }
 
 /// What answers a catalog asked of the web.
-type Reply = Box<dyn FnOnce(Result<String, String>) + Send>;
+type Reply = Box<dyn FnOnce(Result<String, crate::fetch::Why>) + Send>;
+
+/// Why a catalog of the web could not be read, as the machine tells it.
+fn unread(short: &str) -> crate::fetch::Why {
+    crate::fetch::Why {
+        short: short.to_owned(),
+        full: format!("https://example.com: {short}: the whole story"),
+    }
+}
 
 struct Counted {
     stops: Arc<AtomicUsize>,
@@ -132,6 +140,7 @@ fn places(dir: &Path) -> Places {
     Places {
         settings: dir.join("config").join("image-desk").join("launcher.yaml"),
         default_folder: dir.join("data").join("image-desk"),
+        server_settings: dir.join("config").join("image-desk").join("config.yaml"),
     }
 }
 
@@ -1329,18 +1338,41 @@ fn a_catalog_that_cannot_be_read_or_used_says_why_and_the_others_stay(cx: &mut T
     assert!(bounds(vcx, "trouble-catalog-0").is_some());
     type_catalog(vcx, "https://example.com/gone.yaml");
     let (_, reply) = fake.reads.borrow_mut().remove(0);
-    reply(Err("HTTP 404 Not Found".to_owned()));
+    reply(Err(unread("配布元が HTTP 404 を返しました")));
     vcx.run_until_parked();
-    assert!(shows(vcx, "読み込めませんでした: HTTP 404 Not Found"));
+    assert!(shows(
+        vcx,
+        "読み込めませんでした。配布元が HTTP 404 を返しました（詳しくはログ）"
+    ));
+    // in full in the log, which opens from beside it
+    let log = layout_of(&places.default_folder).logs().join("models.log");
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("https://example.com: 配布元が HTTP 404 を返しました: the whole story")
+    );
+    click(vcx, "button-catalog-log-1");
+    assert_eq!(fake.opened.borrow().as_slice(), std::slice::from_ref(&log));
+    // once, however often the catalogs are joined again
+    let more = dir.path().join("more.yaml");
+    std::fs::write(&more, extra("extra-more")).unwrap();
+    type_catalog(vcx, &more.display().to_string());
+    assert_eq!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .matches("配布元が HTTP 404 を返しました: the whole story")
+            .count(),
+        1
+    );
     assert!(shows(vcx, "Anima Turbo v1.2"), "the built-in models stay");
-    assert_eq!(kept(&places).0.catalogs.len(), 2, "kept, to be read again");
+    assert_eq!(kept(&places).0.catalogs.len(), 3, "kept, to be read again");
 
     // what is no catalog entry is not taken, and typing again takes the trouble away
     click(vcx, "catalog-field");
     vcx.simulate_input("models.yaml");
     keys(vcx, "enter");
     assert!(bounds(vcx, "trouble-catalog").is_some());
-    assert_eq!(kept(&places).0.catalogs.len(), 2);
+    assert_eq!(kept(&places).0.catalogs.len(), 3);
     vcx.simulate_input("x");
     vcx.run_until_parked();
     assert!(bounds(vcx, "trouble-catalog").is_none());
@@ -1348,7 +1380,10 @@ fn a_catalog_that_cannot_be_read_or_used_says_why_and_the_others_stay(cx: &mut T
     // one that could not be read, of which nothing is known, is taken out at once
     click(vcx, "button-remove-catalog-1");
     assert!(bounds(vcx, "confirm-drop").is_none());
-    assert_eq!(kept(&places).0.catalogs, [broken.display().to_string()]);
+    assert_eq!(
+        kept(&places).0.catalogs,
+        [broken.display().to_string(), more.display().to_string()]
+    );
 }
 
 /// A catalog of the model `id` loading a checkpoint of its own and the VAE of the built-in
@@ -1467,12 +1502,12 @@ fn a_catalog_of_the_web_is_shown_from_the_copy_read_last_while_it_cannot_be_read
         "読み込み中。前回読めた内容で表示しています（モデル 1 件）"
     ));
     let (_, reply) = fake.reads.borrow_mut().remove(0);
-    reply(Err("HTTP 503 Service Unavailable".to_owned()));
+    reply(Err(unread("配布元が HTTP 503 を返しました")));
     again.run_until_parked();
     assert!(shows(again, "Sample extra-web"));
     assert!(shows(
         again,
-        "読み込めませんでした: HTTP 503 Service Unavailable"
+        "読み込めませんでした。配布元が HTTP 503 を返しました（詳しくはログ）"
     ));
     assert!(shows(
         again,
@@ -1536,4 +1571,150 @@ fn the_models_lie_inside_the_narrowest_window(cx: &mut TestAppContext) {
             "{selector} lies inside the margins: {at:?}"
         );
     }
+}
+
+/// The settings file of the server as the window left it.
+fn server_settings(places: &Places) -> image_desk_config::Config {
+    image_desk_config::load(&places.server_settings, true).unwrap()
+}
+
+#[gpui::test]
+fn the_server_is_told_the_comfyui_and_the_catalogs_the_launcher_lists(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert_eq!(
+        server_settings(&places),
+        image_desk_config::Config::default(),
+        "the ComfyUI on its own port, no catalogs"
+    );
+
+    let file = dir.path().join("extra.yaml");
+    std::fs::write(&file, extra("extra-file")).unwrap();
+    type_catalog(vcx, &file.display().to_string());
+    assert_eq!(
+        server_settings(&places).catalogs,
+        [file.display().to_string()]
+    );
+
+    // a catalog of the web is told once a copy of it is kept
+    let url = "https://example.com/models.yaml";
+    type_catalog(vcx, url);
+    assert_eq!(server_settings(&places).catalogs.len(), 1, "never read yet");
+    let (_, reply) = fake.reads.borrow_mut().remove(0);
+    reply(Ok(extra("extra-web")));
+    vcx.run_until_parked();
+    let copy = crate::models::catalogs::copy_of(places.settings.parent().unwrap(), url);
+    assert_eq!(
+        server_settings(&places).catalogs,
+        [file.display().to_string(), copy.display().to_string()]
+    );
+
+    // taken out, they are told no more
+    click(vcx, "button-remove-catalog-1");
+    click(vcx, "button-remove-catalog-0");
+    assert_eq!(server_settings(&places).catalogs, Vec::<String>::new());
+    assert!(bounds(vcx, "trouble-server-settings").is_none());
+}
+
+#[gpui::test]
+fn the_other_settings_of_the_server_stay_and_its_comfyui_follows_the_port(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
+    std::fs::write(&places.settings, "comfyui_port: 8196\n").unwrap();
+    std::fs::write(
+        &places.server_settings,
+        "comfyui: http://127.0.0.1:8187\ncatalogs: [by-hand.yaml]\nmanage_models: false\n",
+    )
+    .unwrap();
+    let (_, _vcx) = open(cx, &places);
+    assert_eq!(
+        server_settings(&places),
+        image_desk_config::Config {
+            comfyui: "http://127.0.0.1:8196".to_owned(),
+            catalogs: Vec::new(),
+            manage_models: false,
+            ..image_desk_config::Config::default()
+        }
+    );
+}
+
+#[gpui::test]
+fn a_server_settings_file_that_tells_them_already_is_left_as_it_is(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
+    let mine = "# mine\ncomfyui: http://127.0.0.1:8188\nmanage_models: true\n";
+    std::fs::write(&places.server_settings, mine).unwrap();
+    let (_, _vcx) = open(cx, &places);
+    assert_eq!(
+        std::fs::read_to_string(&places.server_settings).unwrap(),
+        mine
+    );
+}
+
+#[gpui::test]
+fn a_server_settings_file_it_cannot_read_is_left_alone_and_told_with_its_path(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
+    std::fs::write(&places.server_settings, "comfyui: [\n").unwrap();
+    let (_, vcx) = open(cx, &places);
+    assert_eq!(
+        std::fs::read_to_string(&places.server_settings).unwrap(),
+        "comfyui: [\n"
+    );
+    assert!(bounds(vcx, "trouble-server-settings").is_some());
+    assert!(shows(
+        vcx,
+        &format!(
+            "サーバーの設定ファイルを書き換えられませんでした。直すと次の変更のときに書き込みます: {}: {}",
+            places.server_settings.display(),
+            image_desk_config::parse("comfyui: [\n").unwrap_err()
+        )
+    ));
+
+    // set right, it is written at the next change: of the install folder
+    std::fs::write(&places.server_settings, "manage_models: false\n").unwrap();
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    click(vcx, "button-change-folder");
+    pick(vcx, Some(&picked));
+    assert!(bounds(vcx, "trouble-server-settings").is_none());
+    let settings = server_settings(&places);
+    assert_eq!(settings.comfyui, "http://127.0.0.1:8188");
+    assert!(!settings.manage_models, "kept");
+    // or of the catalogs
+    let file = dir.path().join("extra.yaml");
+    std::fs::write(&file, extra("extra-file")).unwrap();
+    type_catalog(vcx, &file.display().to_string());
+    assert_eq!(
+        server_settings(&places).catalogs,
+        [file.display().to_string()]
+    );
+}
+
+#[gpui::test]
+fn a_catalog_of_the_web_whose_copy_could_not_be_kept_is_not_told(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    // a file where the copies would be kept
+    std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
+    std::fs::write(places.settings.parent().unwrap().join("catalogs"), b"").unwrap();
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    type_catalog(vcx, "https://example.com/models.yaml");
+    let (_, reply) = fake.reads.borrow_mut().remove(0);
+    reply(Ok(extra("extra-web")));
+    vcx.run_until_parked();
+    assert!(shows(vcx, "Sample extra-web"), "listed all the same");
+    assert_eq!(
+        server_settings(&places).catalogs,
+        Vec::<String>::new(),
+        "the server could not start with it without the web"
+    );
 }

@@ -12,10 +12,10 @@ use std::{
 use image_desk_catalog::Role;
 
 use super::{
-    download::{Event, Job, TRIES},
+    download::{Event, Job},
     plan::{Standing, Want},
 };
-use crate::machine::Outcome;
+use crate::{fetch::TRIES, machine::Outcome};
 
 /// The model being fetched.
 #[derive(Debug, Clone)]

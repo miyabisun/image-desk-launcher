@@ -15,6 +15,7 @@ use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 use image_desk_launcher::{
     comfyui::plan::{Launch, Layout, Plan},
+    fetch::Why,
     machine::{Machine, Stop, Tell},
     models::download::{self, Job},
     settings::{Settings, ThemeChoice},
@@ -50,8 +51,11 @@ impl Machine for Idle {
         Ok(812_340_000_000)
     }
 
-    fn read(&self, _: String, done: Box<dyn FnOnce(Result<String, String>) + Send>) {
-        done(Err("not in a picture".to_owned()));
+    fn read(&self, _: String, done: Box<dyn FnOnce(Result<String, Why>) + Send>) {
+        done(Err(Why {
+            short: "not in a picture".to_owned(),
+            full: "not in a picture".to_owned(),
+        }));
     }
 }
 
@@ -131,10 +135,13 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
         Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
+    // the settings of the server the window writes go to a folder let go of at the end
+    let server = tempfile::tempdir()?;
     let places = Places {
         // never written: nothing is chosen in the pictures
         settings: std::env::temp_dir().join("image-desk-launcher-screenshot.yaml"),
         default_folder: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
+        server_settings: server.path().join("config.yaml"),
     };
     for shot in &SHOTS {
         let settings = Settings {

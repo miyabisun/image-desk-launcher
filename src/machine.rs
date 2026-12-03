@@ -19,7 +19,8 @@ use crate::{
         plan::{Launch, Layout, Plan},
         run,
     },
-    disk, fetch,
+    disk,
+    fetch::{self, Why},
     models::download::{self, Job},
 };
 
@@ -83,7 +84,7 @@ pub trait Machine {
     fn free(&self, path: &Path) -> Result<u64, String>;
 
     /// Reads the catalog at the web address `url`, handing `done` its text or why not.
-    fn read(&self, url: String, done: Box<dyn FnOnce(Result<String, String>) + Send>);
+    fn read(&self, url: String, done: Box<dyn FnOnce(Result<String, Why>) + Send>);
 }
 
 /// The machine that does it: fetching, unpacking and running uv and ComfyUI.
@@ -95,7 +96,13 @@ impl Machine for Real {
         let flag = Arc::clone(&stop);
         std::thread::spawn(move || {
             let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                install::install(&plan, &layout, &flag, &mut |event| tell(event))
+                install::install(
+                    &plan,
+                    &layout,
+                    &flag,
+                    &mut |event| tell(event),
+                    &mut |wait| pause(wait, &flag),
+                )
             }))
             // the panic itself is in the launcher's log
             .unwrap_or_else(|_| Outcome::Failed(INTERNAL.to_owned()));
@@ -140,10 +147,14 @@ impl Machine for Real {
         disk::free(path)
     }
 
-    fn read(&self, url: String, done: Box<dyn FnOnce(Result<String, String>) + Send>) {
+    fn read(&self, url: String, done: Box<dyn FnOnce(Result<String, Why>) + Send>) {
         std::thread::spawn(move || {
-            let read = std::panic::catch_unwind(|| fetch::text(&url))
-                .unwrap_or_else(|_| Err(INTERNAL.to_owned()));
+            let read = std::panic::catch_unwind(|| fetch::text(&url)).unwrap_or_else(|_| {
+                Err(Why {
+                    short: INTERNAL.to_owned(),
+                    full: format!("{url}: {INTERNAL}"),
+                })
+            });
             done(read);
         });
     }

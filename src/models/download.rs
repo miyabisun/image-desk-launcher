@@ -20,12 +20,9 @@ use super::{
     shelf::{Held, held_at, mark, place},
 };
 use crate::{
-    fetch::{Fetcher, Miss, Progress, Why, checks, part},
+    fetch::{Fetcher, Miss, Progress, TRIES, Why, checks},
     machine::{Halt, Outcome},
 };
-
-/// How many times in a row a file that does not come on is asked again before the fetch fails.
-pub const TRIES: u32 = 5;
 
 /// The files of a model, to fetch into a models folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,28 +56,6 @@ pub enum Event {
 
 /// What a fetch tells the window, from its thread.
 pub type Tell = Arc<dyn Fn(Event) + Send + Sync>;
-
-/// How long to wait before asking again a file that has failed `failed` times in a row without
-/// coming on: 2, 4, 8, 16 and 30 seconds, and none after the fifth.
-#[must_use]
-pub fn backoff(failed: u32) -> Option<Duration> {
-    let seconds = match failed {
-        0 | 1 => 2,
-        2 => 4,
-        3 => 8,
-        4 => 16,
-        5 => 30,
-        _ => return None,
-    };
-    Some(Duration::from_secs(seconds))
-}
-
-/// How many times in a row a file has failed without coming on, `failed` times before, once
-/// more it failed after it came on (`progressed`) or not.
-#[must_use]
-pub fn tally(failed: u32, progressed: bool) -> u32 {
-    if progressed { 1 } else { failed + 1 }
-}
 
 /// Fetches the files of `job` not checked yet, telling `tell` what goes on and waiting with
 /// `pause` before asking a file again; `pause` says whether the wait ran its course (or was
@@ -165,50 +140,40 @@ fn fetched(
         note(&format!("  {}: {error}", folder.display()));
         return Err(Halt::Failed("書き込めませんでした".to_owned()));
     }
-    let part = part(&place);
-    let held = || std::fs::metadata(&part).map_or(0, |meta| meta.len());
-    let mut failed = 0;
-    loop {
-        let before = held();
-        let result = fetcher.fetch(&want.pin(), &place, stop, &mut |progress| match progress {
-            Progress::Checking { done, of } => tell(Event::Checking { done, of }),
-            Progress::Fetched { done, .. } => tell(Event::Fetched(done)),
-        });
-        let why = match result {
-            Ok(()) => {
-                note("  placed");
-                return marked(job, want, note);
-            }
-            Err(Miss::Stopped) => return Err(Halt::Stopped),
-            Err(Miss::Failed(Why { short, full })) => {
-                note(&format!("  {full}"));
-                return Err(Halt::Failed(short));
-            }
-            Err(Miss::Cut(why)) => why,
-        };
-        // it came on if its part is longer than before: one started over is not
-        failed = tally(failed, held() > before);
-        let Some(after) = backoff(failed) else {
+    // told both as the file comes and as it waits
+    let tell = std::cell::RefCell::new(tell);
+    let came = fetcher.fetch_again(
+        &want.pin(),
+        &place,
+        stop,
+        &mut |progress| {
+            (tell.borrow_mut())(match progress {
+                Progress::Checking { done, of } => Event::Checking { done, of },
+                Progress::Fetched { done, .. } => Event::Fetched(done),
+            });
+        },
+        &mut |after, attempt, why| {
             note(&format!(
-                "  {}（{TRIES} 回続けて進みませんでした）",
-                why.full
+                "  {}（{} 秒後にもう一度、{attempt}/{TRIES}）",
+                why.full,
+                after.as_secs()
             ));
-            return Err(Halt::Failed(format!(
-                "{}。{TRIES} 回続けて続きを取得できませんでした",
-                why.short
-            )));
-        };
-        note(&format!(
-            "  {}（{} 秒後にもう一度、{failed}/{TRIES}）",
-            why.full,
-            after.as_secs()
-        ));
-        tell(Event::Waiting {
-            seconds: after.as_secs(),
-            attempt: failed,
-        });
-        if !pause(after) {
-            return Err(Halt::Stopped);
+            (tell.borrow_mut())(Event::Waiting {
+                seconds: after.as_secs(),
+                attempt,
+            });
+            pause(after)
+        },
+    );
+    match came {
+        Ok(()) => {
+            note("  placed");
+            marked(job, want, note)
+        }
+        Err(Miss::Stopped) => Err(Halt::Stopped),
+        Err(Miss::Cut(Why { short, full }) | Miss::Failed(Why { short, full })) => {
+            note(&format!("  {full}"));
+            Err(Halt::Failed(short))
         }
     }
 }
@@ -232,28 +197,6 @@ mod tests {
         models::shelf::Mark,
         testing::{Route, Server, sha256},
     };
-
-    #[test]
-    fn a_file_cut_off_is_asked_again_after_ever_longer_waits_five_times() {
-        let waits: Vec<_> = (1..=6).map(backoff).collect();
-        assert_eq!(
-            waits,
-            [2, 4, 8, 16, 30]
-                .map(|seconds| Some(Duration::from_secs(seconds)))
-                .into_iter()
-                .chain([None])
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(backoff(0), Some(Duration::from_secs(2)));
-    }
-
-    #[test]
-    fn a_file_that_came_on_before_it_was_cut_off_counts_its_tries_anew() {
-        assert_eq!(tally(0, false), 1);
-        assert_eq!(tally(3, false), 4);
-        assert_eq!(tally(4, true), 1, "it came on");
-        assert_eq!(tally(0, true), 1);
-    }
 
     /// A file of a model served at `/<name>`.
     fn want(server: &Server, path: &str, body: &[u8], role: Role) -> Want {

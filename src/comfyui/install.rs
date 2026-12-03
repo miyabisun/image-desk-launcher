@@ -20,12 +20,13 @@ use std::{
 use super::{
     lines,
     phase::Event,
+    pins::Archive,
     plan::{Layout, Plan, Run, Work},
     process::{Process, describe},
     unpack::unpack,
 };
 use crate::{
-    fetch::{Fetcher, Progress, checks},
+    fetch::{Fetcher, Progress, TRIES, checks},
     machine::{Halt, Outcome},
 };
 
@@ -36,12 +37,14 @@ pub fn marks(layout: &Layout) -> impl Fn(&str) -> Option<String> + use<> {
 }
 
 /// Installs by `plan` into `layout` the stages not done and those built on them, telling `tell`
-/// what goes on. Setting `stop` stops it between two reads of an archive or by ending uv.
+/// what goes on. Setting `stop` stops it between two reads of an archive, in a wait (`pause`)
+/// before an archive cut off is asked again, or by ending uv.
 pub fn install(
     plan: &Plan,
     layout: &Layout,
     stop: &AtomicBool,
     tell: &mut dyn FnMut(Event),
+    pause: &mut dyn FnMut(Duration) -> bool,
 ) -> Outcome {
     let pending = plan.pending(marks(layout));
     if pending.is_empty() {
@@ -89,18 +92,7 @@ pub fn install(
                             Halt::Failed(format!("{}: {error}", layout.downloads().display()))
                         })
                         .and_then(|()| {
-                            let pin = archive.pin();
-                            // an archive fetched whole before is not fetched again
-                            if checks(&file, &pin, stop, &mut |_, _| {})? {
-                                return Ok(());
-                            }
-                            fetcher
-                                .fetch(&pin, &file, stop, &mut |progress| {
-                                    if let Progress::Fetched { done, of } = progress {
-                                        tell(Event::Fetched { done, total: of });
-                                    }
-                                })
-                                .map_err(Halt::from)
+                            fetched(&fetcher, archive, &file, stop, tell, pause, &mut note)
                         })
                         .and_then(|()| {
                             unpack(&file, archive.kind, *pick, into).map_err(Halt::Failed)
@@ -137,6 +129,49 @@ pub fn install(
     let _ = std::fs::remove_dir_all(layout.cache());
     note("== done");
     Outcome::Done
+}
+
+/// Fetches `archive` to `file`, unless it was fetched whole before, asking it again by itself
+/// while it is cut off: each wait is told as a line, and `note` has every failure in full.
+fn fetched(
+    fetcher: &Fetcher,
+    archive: &Archive,
+    file: &Path,
+    stop: &AtomicBool,
+    tell: &mut dyn FnMut(Event),
+    pause: &mut dyn FnMut(Duration) -> bool,
+    note: &mut dyn FnMut(&str),
+) -> Result<(), Halt> {
+    let pin = archive.pin();
+    if checks(file, &pin, stop, &mut |_, _| {})? {
+        return Ok(());
+    }
+    // told both as the archive comes and as it waits
+    let tell = std::cell::RefCell::new(tell);
+    fetcher
+        .fetch_again(
+            &pin,
+            file,
+            stop,
+            &mut |progress| {
+                if let Progress::Fetched { done, of } = progress {
+                    (tell.borrow_mut())(Event::Fetched { done, total: of });
+                }
+            },
+            &mut |after, attempt, why| {
+                note(&format!(
+                    "{}（{} 秒後にもう一度、{attempt}/{TRIES}）",
+                    why.full,
+                    after.as_secs()
+                ));
+                (tell.borrow_mut())(Event::Log(format!(
+                    "回線が切れました。{} 秒後に続きから取得します（{attempt}/{TRIES}）",
+                    after.as_secs()
+                )));
+                pause(after)
+            },
+        )
+        .map_err(Halt::from)
 }
 
 /// Removes the program from the install folder of `layout`, the marks of its stages first, and
@@ -297,7 +332,7 @@ mod tests {
             pins::Kind,
             plan::{Pick, Stage},
         },
-        testing::{Server, tar_gz, zip},
+        testing::{Route, Server, tar_gz, zip},
     };
     use image_desk_paths::System;
 
@@ -405,6 +440,15 @@ fi
         }
 
         fn install(&self) -> (Outcome, Vec<Event>) {
+            self.install_waiting(&mut |_| true)
+        }
+
+        /// Installs, doing `meanwhile` in each wait before an archive is asked again (which
+        /// runs its course unless it says no).
+        fn install_waiting(
+            &self,
+            meanwhile: &mut dyn FnMut(Duration) -> bool,
+        ) -> (Outcome, Vec<Event>) {
             let mut events = Vec::new();
             let outcome = install(
                 &self.plan,
@@ -413,6 +457,7 @@ fi
                 &mut |event| {
                     events.push(event);
                 },
+                meanwhile,
             );
             (outcome, events)
         }
@@ -628,6 +673,34 @@ fi
     }
 
     #[test]
+    fn an_archive_cut_off_is_asked_again_by_itself_and_the_wait_is_told() {
+        let desk = desk(&[("python", &[])]);
+        desk.server.route(
+            "/comfyui.zip",
+            Route::Cut(desk.tree.clone(), desk.tree.len() / 2),
+        );
+        let mut waits = Vec::new();
+        let (outcome, events) = desk.install_waiting(&mut |wait| {
+            waits.push(wait);
+            // the line comes back meanwhile
+            desk.server
+                .route("/comfyui.zip", Route::Body(desk.tree.clone()));
+            true
+        });
+        assert_eq!(outcome, Outcome::Done);
+        assert_eq!(waits, [Duration::from_secs(2)]);
+        assert!(
+            events.contains(&Event::Log(
+                "回線が切れました。2 秒後に続きから取得します（1/5）".to_owned()
+            )),
+            "{events:?}"
+        );
+        assert!(desk.layout.comfyui().join("main.py").is_file());
+        let log = std::fs::read_to_string(desk.layout.logs().join("install.log")).unwrap();
+        assert!(log.contains("途中で切れました"), "{log}");
+    }
+
+    #[test]
     fn an_install_stopped_ends_uv_and_what_it_started_and_goes_on_later() {
         let desk = desk(&[("python", &[]), ("slow", &[]), ("packages", &[])]);
         let stop = Arc::new(AtomicBool::new(false));
@@ -636,9 +709,15 @@ fi
             let (stop, events) = (Arc::clone(&stop), Arc::clone(&events));
             let (plan, layout) = (desk.plan.clone(), desk.layout.clone());
             std::thread::spawn(move || {
-                install(&plan, &layout, &stop, &mut |event| {
-                    events.lock().unwrap().push(event);
-                })
+                install(
+                    &plan,
+                    &layout,
+                    &stop,
+                    &mut |event| {
+                        events.lock().unwrap().push(event);
+                    },
+                    &mut |_| true,
+                )
             })
         };
         // stopped once the slow step waits on its sleeper

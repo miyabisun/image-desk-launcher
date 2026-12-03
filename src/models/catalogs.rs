@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use image_desk_catalog::{BUILT_IN, Catalog, Source};
 
+use crate::fetch::Why;
+
 /// What became of reading an added catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Read {
@@ -15,7 +17,7 @@ pub enum Read {
     Reading,
     Text(String),
     /// It could not be read, with why.
-    Failed(String),
+    Failed(Why),
 }
 
 /// An added catalog: what became of reading it, and the copy kept of the text read last from
@@ -36,10 +38,10 @@ pub enum Joined {
     /// be, with why.
     Copied {
         ids: Vec<String>,
-        why: Option<String>,
+        why: Option<Why>,
     },
     /// It was left out, with why.
-    Left(String),
+    Left(Why),
 }
 
 impl Joined {
@@ -67,9 +69,16 @@ pub fn join(listed: &[Listed]) -> (Catalog, Vec<Joined>) {
             // what is read now, or why it is not; and failing that the copy, if there is one
             let now = match &listed.read {
                 Read::Reading => Err(None),
-                Read::Failed(why) => Err(Some(format!("読み込めませんでした: {why}"))),
-                Read::Text(text) => image_desk_catalog::parse(text)
-                    .map_err(|why| Some(format!("カタログの形式に合いません: {why}"))),
+                Read::Failed(why) => Err(Some(Why {
+                    short: format!("読み込めませんでした。{}", why.short),
+                    full: why.full.clone(),
+                })),
+                Read::Text(text) => image_desk_catalog::parse(text).map_err(|why| {
+                    Some(Why {
+                        short: "カタログの形式に合いません".to_owned(),
+                        full: why,
+                    })
+                }),
             };
             let (more, copied) = match now {
                 Ok(more) => (more, None),
@@ -84,7 +93,10 @@ pub fn join(listed: &[Listed]) -> (Catalog, Vec<Joined>) {
             };
             let ids = more.models.iter().map(|model| model.id.clone()).collect();
             match (catalog.merge(more), copied) {
-                (Err(why), _) => Joined::Left(format!("ほかのカタログとぶつかります: {why}")),
+                (Err(why), _) => Joined::Left(Why {
+                    short: "ほかのカタログとぶつかります".to_owned(),
+                    full: why,
+                }),
                 (Ok(()), None) => Joined::Added(ids),
                 (Ok(()), Some(why)) => Joined::Copied { ids, why },
             }
@@ -144,7 +156,15 @@ pub fn entry(text: &str, listed: &[String]) -> Result<String, String> {
 pub fn read_file(path: &Path) -> Read {
     match std::fs::read_to_string(path) {
         Ok(text) => Read::Text(text),
-        Err(error) => Read::Failed(format!("{}: {error}", path.display())),
+        Err(error) => Read::Failed(Why {
+            short: if error.kind() == std::io::ErrorKind::NotFound {
+                "ファイルがありません"
+            } else {
+                "ファイルを読めません"
+            }
+            .to_owned(),
+            full: format!("{}: {error}", path.display()),
+        }),
     }
 }
 
@@ -185,6 +205,19 @@ mod tests {
         image_desk_catalog::parse(BUILT_IN).unwrap()
     }
 
+    /// A reason in a few words, and in full as the tests write it.
+    fn why(short: &str) -> Why {
+        Why {
+            short: short.to_owned(),
+            full: format!(
+                "the full story of {}",
+                short
+                    .trim_start_matches("配布元が ")
+                    .trim_end_matches(" を返しました")
+            ),
+        }
+    }
+
     fn read(text: String) -> Listed {
         Listed {
             read: Read::Text(text),
@@ -221,7 +254,7 @@ mod tests {
         let built_in = built_in();
         let (catalog, joined) = join(&[
             Listed {
-                read: Read::Failed("HTTP 404".to_owned()),
+                read: Read::Failed(why("配布元が HTTP 404 を返しました")),
                 copy: None,
             },
             read("models: [".to_owned()),
@@ -237,29 +270,24 @@ mod tests {
         let whys: Vec<_> = joined
             .iter()
             .map(|joined| match joined {
-                Joined::Left(why) => why.as_str(),
-                Joined::Reading => "reading",
-                Joined::Added(_) => "added",
-                Joined::Copied { .. } => "copied",
+                Joined::Left(why) => (why.short.as_str(), why.full.as_str()),
+                Joined::Reading => ("reading", ""),
+                Joined::Added(_) => ("added", ""),
+                Joined::Copied { .. } => ("copied", ""),
             })
             .collect();
-        assert!(
-            whys[0].starts_with("読み込めませんでした: ") && whys[0].contains("404"),
-            "{}",
-            whys[0]
+        assert_eq!(
+            whys[0],
+            (
+                "読み込めませんでした。配布元が HTTP 404 を返しました",
+                "the full story of HTTP 404"
+            )
         );
-        assert!(
-            whys[1].starts_with("カタログの形式に合いません: "),
-            "{}",
-            whys[1]
-        );
-        assert!(
-            whys[2].starts_with("ほかのカタログとぶつかります: "),
-            "{}",
-            whys[2]
-        );
-        assert!(whys[2].contains(&built_in.models[0].id), "{}", whys[2]);
-        assert_eq!(whys[3..], ["reading", "added"]);
+        assert_eq!(whys[1].0, "カタログの形式に合いません", "in a few words");
+        assert!(!whys[1].1.is_empty(), "and what is wrong with it in full");
+        assert_eq!(whys[2].0, "ほかのカタログとぶつかります");
+        assert!(whys[2].1.contains(&built_in.models[0].id), "{}", whys[2].1);
+        assert_eq!(whys[3..], [("reading", ""), ("added", "")]);
         assert!(joined[0].ids().is_empty() && joined[3].ids().is_empty());
     }
 
@@ -269,8 +297,11 @@ mod tests {
         for (read, why) in [
             (Read::Reading, None),
             (
-                Read::Failed("HTTP 503".to_owned()),
-                Some("読み込めませんでした: HTTP 503".to_owned()),
+                Read::Failed(why("配布元が HTTP 503 を返しました")),
+                Some(Why {
+                    short: "読み込めませんでした。配布元が HTTP 503 を返しました".to_owned(),
+                    full: "the full story of HTTP 503".to_owned(),
+                }),
             ),
         ] {
             let (catalog, joined) = join(&[Listed {
@@ -293,7 +324,7 @@ mod tests {
         }]);
         assert_eq!(ids(&catalog).last(), Some(&"copied"));
         assert!(
-            matches!(&joined[0], Joined::Copied { why: Some(why), .. } if why.starts_with("カタログの形式に合いません: ")),
+            matches!(&joined[0], Joined::Copied { why: Some(why), .. } if why.short == "カタログの形式に合いません"),
             "{joined:?}"
         );
         // what came now is shown, not the copy
@@ -357,7 +388,16 @@ mod tests {
         let Read::Failed(why) = read_file(&path) else {
             panic!("not read");
         };
-        assert!(why.starts_with(&path.display().to_string()), "{why}");
+        assert_eq!(why.short, "ファイルがありません");
+        assert!(
+            why.full.starts_with(&path.display().to_string()),
+            "{}",
+            why.full
+        );
+        let Read::Failed(why) = read_file(dir.path()) else {
+            panic!("a folder is no file");
+        };
+        assert_eq!(why.short, "ファイルを読めません");
         std::fs::write(&path, "files: {}\n").unwrap();
         assert_eq!(read_file(&path), Read::Text("files: {}\n".to_owned()));
     }

@@ -9,6 +9,7 @@ pub mod folder;
 pub mod logging;
 pub mod machine;
 pub mod models;
+pub mod server;
 pub mod settings;
 #[cfg(test)]
 mod testing;

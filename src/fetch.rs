@@ -24,6 +24,31 @@ const TELL_EVERY: u64 = 256 * 1024;
 /// What is read or written at a time.
 const CHUNK: usize = 256 * 1024;
 
+/// How many times in a row a file that does not come on is asked again before its fetch fails.
+pub const TRIES: u32 = 5;
+
+/// How long to wait before asking again a file that has failed `failed` times in a row without
+/// coming on: 2, 4, 8, 16 and 30 seconds, and none after the fifth.
+#[must_use]
+pub fn backoff(failed: u32) -> Option<Duration> {
+    let seconds = match failed {
+        0 | 1 => 2,
+        2 => 4,
+        3 => 8,
+        4 => 16,
+        5 => 30,
+        _ => return None,
+    };
+    Some(Duration::from_secs(seconds))
+}
+
+/// How many times in a row a file has failed without coming on, `failed` times before, once
+/// more it failed after it came on (`progressed`) or not.
+#[must_use]
+pub fn tally(failed: u32, progressed: bool) -> u32 {
+    if progressed { 1 } else { failed + 1 }
+}
+
 /// A file as it is pinned: where it is fetched from, its SHA-256 and its size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pin<'a> {
@@ -133,14 +158,27 @@ fn client() -> Result<reqwest::blocking::Client, String> {
 ///
 /// # Errors
 ///
-/// Why it could not be read: the publisher's answer, or what cut it off.
-pub fn text(url: &str) -> Result<String, String> {
-    let response = client()?.get(url).send().map_err(|error| whole(&error))?;
+/// Why it could not be read: no connection, the publisher's answer, or what cut it off.
+pub fn text(url: &str) -> Result<String, Why> {
+    let why = |short: String, detail: &dyn std::fmt::Display| Why {
+        full: format!("{url}: {short}: {detail}"),
+        short,
+    };
+    let response = client()
+        .map_err(|error| why("配布元につながりません".to_owned(), &error))?
+        .get(url)
+        .send()
+        .map_err(|error| why("配布元につながりません".to_owned(), &whole(&error)))?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("HTTP {status}"));
+        return Err(why(
+            format!("配布元が HTTP {} を返しました", status.as_u16()),
+            &status,
+        ));
     }
-    response.text().map_err(|error| whole(&error))
+    response
+        .text()
+        .map_err(|error| why("途中で切れました".to_owned(), &whole(&error)))
 }
 
 /// A failure of the fetch of `url` that may pass: `short`, and in full with `detail`.
@@ -275,6 +313,46 @@ impl Fetcher {
             return Err(failed(pin.url, "SHA-256 が一致しません", Some(&values)));
         }
         std::fs::rename(&part, to).map_err(|error| unwritten(to, &error))
+    }
+
+    /// Fetches `pin` to `to` as `fetch` does, asking it again by itself while it is cut off,
+    /// going on from its part: after each wait of `backoff`, counted anew whenever the part came
+    /// on. `waiting` is told each wait, the how manyth time in a row it is and why, and waits:
+    /// it says whether the wait ran its course (or was stopped).
+    ///
+    /// # Errors
+    ///
+    /// When it is stopped, fails for good, or does not come on `TRIES` times in a row (failed
+    /// for good, saying so).
+    pub fn fetch_again(
+        &self,
+        pin: &Pin,
+        to: &Path,
+        stop: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+        waiting: &mut dyn FnMut(Duration, u32, &Why) -> bool,
+    ) -> Result<(), Miss> {
+        let part = part(to);
+        let held = || std::fs::metadata(&part).map_or(0, |meta| meta.len());
+        let mut failed = 0;
+        loop {
+            let before = held();
+            let why = match self.fetch(pin, to, stop, progress) {
+                Err(Miss::Cut(why)) => why,
+                done => return done,
+            };
+            // it came on if its part is longer than before: one started over is not
+            failed = tally(failed, held() > before);
+            let Some(after) = backoff(failed) else {
+                return Err(Miss::Failed(Why {
+                    short: format!("{}。{TRIES} 回続けて続きを取得できませんでした", why.short),
+                    full: format!("{}（{TRIES} 回続けて進みませんでした）", why.full),
+                }));
+            };
+            if !waiting(after, failed, &why) {
+                return Err(Miss::Stopped);
+            }
+        }
     }
 
     /// Asks for the bytes of `pin` from `from` on.
@@ -797,9 +875,102 @@ mod tests {
             Ok("files: {}\n".to_owned())
         );
         let why = text(&server.url("/gone.yaml")).unwrap_err();
-        assert!(why.contains("404"), "{why}");
+        assert_eq!(why.short, "配布元が HTTP 404 を返しました");
+        assert!(why.full.contains(&server.url("/gone.yaml")), "{}", why.full);
         let why = text("http://127.0.0.1:9/models.yaml").unwrap_err();
-        assert!(!why.is_empty());
+        assert_eq!(why.short, "配布元につながりません");
+        assert!(why.full.contains("127.0.0.1:9"), "{}", why.full);
+    }
+
+    #[test]
+    fn a_file_cut_off_is_asked_again_after_ever_longer_waits_five_times() {
+        let waits: Vec<_> = (1..=6).map(backoff).collect();
+        assert_eq!(
+            waits,
+            [2, 4, 8, 16, 30]
+                .map(|seconds| Some(Duration::from_secs(seconds)))
+                .into_iter()
+                .chain([None])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(backoff(0), Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn a_file_that_came_on_before_it_was_cut_off_counts_its_tries_anew() {
+        assert_eq!(tally(0, false), 1);
+        assert_eq!(tally(3, false), 4);
+        assert_eq!(tally(4, true), 1, "it came on");
+        assert_eq!(tally(0, true), 1);
+    }
+
+    /// Fetches `pin` to `to` asking it again, doing `meanwhile` in each wait (which runs its
+    /// course unless it says no): how it ended, and the waits with their tries.
+    fn fetch_again(
+        pin: &Pin,
+        to: &Path,
+        meanwhile: &mut dyn FnMut() -> bool,
+    ) -> (Result<(), Miss>, Vec<(u64, u32)>) {
+        let mut waits = Vec::new();
+        let result = Fetcher::new().unwrap().fetch_again(
+            pin,
+            to,
+            &AtomicBool::new(false),
+            &mut |_| {},
+            &mut |after, attempt, _| {
+                waits.push((after.as_secs(), attempt));
+                meanwhile()
+            },
+        );
+        (result, waits)
+    }
+
+    #[test]
+    fn a_fetch_asked_again_goes_on_from_its_part_until_it_is_whole() {
+        let body = body();
+        let server = Server::routes(vec![("/a.bin", Route::Cut(body.clone(), 300_000))]);
+        let url = server.url("/a.bin");
+        let pin = pin_of(&url, &body);
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("a.bin");
+        let (result, waits) = fetch_again(&pin, &to, &mut || {
+            server.route("/a.bin", Route::Body(body.clone()));
+            true
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(waits, [(2, 1)]);
+        assert_eq!(server.ranges()[1], Some("bytes=300000-".to_owned()));
+        assert_eq!(std::fs::read(&to).unwrap(), body);
+    }
+
+    #[test]
+    fn a_fetch_that_does_not_come_on_five_times_in_a_row_fails_for_good() {
+        let body = body();
+        let server = Server::routes(vec![("/a.bin", Route::Status(503))]);
+        let url = server.url("/a.bin");
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("a.bin");
+        let (result, waits) = fetch_again(&pin_of(&url, &body), &to, &mut || true);
+        assert_eq!(waits, [(2, 1), (4, 2), (8, 3), (16, 4), (30, 5)]);
+        let Err(Miss::Failed(why)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(
+            why.short,
+            "配布元が HTTP 503 を返しました。5 回続けて続きを取得できませんでした"
+        );
+        assert!(why.full.contains(&url), "{}", why.full);
+
+        // stopped in a wait
+        let (result, waits) = fetch_again(&pin_of(&url, &body), &to, &mut || false);
+        assert_eq!(result, Err(Miss::Stopped));
+        assert_eq!(waits.len(), 1);
+
+        // a refusal is not asked again
+        server.route("/a.bin", Route::Status(404));
+        let (result, waits) = fetch_again(&pin_of(&url, &body), &to, &mut || true);
+        assert!(matches!(result, Err(Miss::Failed(_))), "{result:?}");
+        assert!(waits.is_empty());
     }
 
     #[test]

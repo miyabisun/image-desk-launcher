@@ -15,6 +15,8 @@ gpui = { package = "gpui-pre", version = "=0.3.11" }
 # only run headless there.
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["wayland", "x11"] }
 image-desk-catalog = { path = "../catalog" }
+# The server's settings file, into which the launcher writes what it keeps for the server.
+image-desk-config = { path = "../config" }
 image-desk-paths = { path = "../paths" }
 # What the threads that install and run ComfyUI tell the window.
 async-channel = "2.5.0"

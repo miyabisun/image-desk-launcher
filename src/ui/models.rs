@@ -26,6 +26,7 @@ use crate::{
         queue::{Asked, amount, role_name},
         shelf::{self, Held, Shelf, place},
     },
+    server,
 };
 
 /// What the window says the models are, while none is there.
@@ -161,7 +162,8 @@ impl Launcher {
         .detach();
     }
 
-    /// Joins the catalogs read so far to the built-in one, and looks at the models folder anew.
+    /// Joins the catalogs read so far to the built-in one, looks at the models folder anew,
+    /// and tells the server the catalogs listed.
     fn join_catalogs(&mut self) {
         let listed: Vec<Listed> = self
             .added
@@ -169,7 +171,84 @@ impl Launcher {
             .map(|(_, listed)| listed.clone())
             .collect();
         (self.catalog, self.joined) = catalogs::join(&listed);
+        // why a catalog is left out or shown from its copy, in full, once
+        let lines: Vec<String> = self
+            .settings
+            .catalogs
+            .iter()
+            .zip(&self.joined)
+            .filter_map(|(entry, joined)| match joined {
+                Joined::Left(why) | Joined::Copied { why: Some(why), .. } => {
+                    Some(format!("== catalog {entry}: {}", why.full))
+                }
+                Joined::Reading | Joined::Added(_) | Joined::Copied { why: None, .. } => None,
+            })
+            .filter(|line| self.logged.insert(line.clone()))
+            .collect();
+        if !lines.is_empty() {
+            self.note_models(&lines);
+        }
         self.look_at_models();
+        self.tell_server();
+    }
+
+    /// Writes `lines` into the log of the models.
+    fn note_models(&self, lines: &[String]) {
+        let log = self.models_log();
+        let written = log
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log)?;
+                lines.iter().try_for_each(|line| {
+                    std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())
+                })
+            });
+        if let Err(error) = written {
+            tracing::warn!("{}: {error}", log.display());
+        }
+    }
+
+    /// Writes into the server's settings file the ComfyUI the launcher manages and the catalogs
+    /// it lists, unless the file tells them already.
+    pub(super) fn tell_server(&mut self) {
+        let folder = self.settings_folder();
+        let catalogs: Vec<String> = self
+            .settings
+            .catalogs
+            .iter()
+            .zip(&self.joined)
+            .filter_map(|(entry, joined)| {
+                let listed = matches!(joined, Joined::Added(_) | Joined::Copied { .. });
+                let copy = match Source::of(entry, &folder) {
+                    Source::Web(url) => Some(self.copy_of(&url)).filter(|copy| copy.is_file()),
+                    Source::File(_) => None,
+                };
+                server::told(entry, listed, copy.as_deref())
+            })
+            .collect();
+        let comfyui = format!("http://127.0.0.1:{}", self.settings.comfyui_port);
+        let path = &self.places.server_settings;
+        self.server_trouble = match server::write(path, &comfyui, &catalogs) {
+            Ok(written) => {
+                if written {
+                    tracing::info!(
+                        "the server is told {comfyui} and {catalogs:?} in {}",
+                        path.display()
+                    );
+                }
+                None
+            }
+            Err(why) => {
+                tracing::warn!("the server's settings are not written: {why}");
+                Some(format!(
+                    "サーバーの設定ファイルを書き換えられませんでした。直すと次の変更のときに書き込みます: {why}"
+                ))
+            }
+        };
     }
 
     /// Looks at what the models folder holds, and at the room left on its drive.
@@ -858,8 +937,8 @@ impl Launcher {
             Joined::Copied {
                 ids,
                 why: Some(why),
-            } => (Some(copied(ids)), Some(why.clone())),
-            Joined::Left(why) => (None, Some(why.clone())),
+            } => (Some(copied(ids)), Some(why)),
+            Joined::Left(why) => (None, Some(why)),
         };
         let confirm = self
             .dropping
@@ -887,7 +966,25 @@ impl Launcher {
                         }),
                     ),
             )
-            .children(why.map(|why| trouble(theme, &format!("catalog-{index}"), why)))
+            .children(why.map(|why| {
+                // in a few words, and in full in the log that opens from under it
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(SP_1)
+                    .child(trouble(
+                        theme,
+                        &format!("catalog-{index}"),
+                        format!("{}（詳しくはログ）", why.short),
+                    ))
+                    .child(
+                        button(theme, &format!("catalog-log-{index}"), "ログを開く", true)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.machine.open(&this.models_log(), cx);
+                            })),
+                    )
+            }))
             .children(said.map(|said| note_line(theme, said)))
             .children(confirm)
     }
