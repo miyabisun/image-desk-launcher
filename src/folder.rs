@@ -1,11 +1,7 @@
 //! Whether a folder can take the desk: ComfyUI, the models and the server are written into the
 //! install folder, so a folder chosen for it has to be one the launcher can write in.
 
-use std::{
-    fs::OpenOptions,
-    io::ErrorKind,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 /// Whether the launcher can install into `folder`. It writes a file there and removes it again.
 ///
@@ -19,21 +15,11 @@ pub fn check(folder: &Path) -> Result<(), String> {
     if !folder.is_dir() {
         return Err("フォルダではありません".to_owned());
     }
-    let probe = probe(folder);
-    match OpenOptions::new().write(true).create_new(true).open(&probe) {
-        Ok(file) => {
-            drop(file);
-            std::fs::remove_file(&probe).map_err(|error| format!("書き込めません: {error}"))
-        }
-        // another launcher is checking it at the same moment: it can be written in
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(format!("書き込めません: {error}")),
-    }
-}
-
-/// The file written to check `folder`, named so it is not taken for anything of the desk.
-fn probe(folder: &Path) -> PathBuf {
-    folder.join(format!(".image-desk-launcher-check-{}", std::process::id()))
+    // named so that it is not taken for anything of the desk
+    let probe = folder.join(format!(".image-desk-launcher-check-{}", std::process::id()));
+    std::fs::write(&probe, b"")
+        .and_then(|()| std::fs::remove_file(&probe))
+        .map_err(|error| format!("書き込めません: {error}"))
 }
 
 #[cfg(test)]

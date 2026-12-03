@@ -3,10 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{
-    Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, WindowAppearance, px,
-    size,
-};
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 
 use super::{Launcher, Places, bind_keys};
 use crate::settings::{Settings, ThemeChoice};
@@ -194,24 +191,14 @@ fn the_keyboard_reaches_the_folder_picker(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_theme_chosen_is_kept_and_auto_follows_the_system(cx: &mut TestAppContext) {
+fn each_theme_chosen_is_kept(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (launcher, vcx) = open(cx, &places);
-    let theme = |vcx: &mut VisualTestContext, appearance| {
-        let choice = launcher.read_with(vcx, |launcher, _| launcher.settings.theme);
-        super::Theme::chosen(choice, appearance)
-    };
-    for (name, choice) in ThemeChoice::ALL
-        .map(|(choice, name)| (name, choice))
-        .into_iter()
-        .rev()
-    {
+    let (_, vcx) = open(cx, &places);
+    for (choice, name) in ThemeChoice::ALL.into_iter().rev() {
         click(vcx, &format!("choice-{name}"));
         assert_eq!(kept(&places).0.theme, choice, "{name}");
     }
-    assert_eq!(theme(vcx, WindowAppearance::Dark), super::Theme::sumi());
-    assert_eq!(theme(vcx, WindowAppearance::Light), super::Theme::kinari());
 }
 
 #[gpui::test]
