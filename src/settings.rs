@@ -1,0 +1,216 @@
+//! What the user chose in the launcher, kept for the next start in its settings file
+//! (`image_desk_paths::launcher`): the theme and the folder the desk is installed into. The
+//! launcher alone writes the file; a file that is missing means the defaults.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// The theme: the system's (自動, the default), light or dark.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    /// The choices, in the order they are offered, with their names.
+    pub const ALL: [(Self, &'static str); 3] = [
+        (Self::Auto, "自動"),
+        (Self::Light, "ライト"),
+        (Self::Dark, "ダーク"),
+    ];
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: ThemeChoice,
+    /// The folder the user chose to install the desk into; none for the default one
+    /// (`image_desk_paths::install`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_folder: Option<PathBuf>,
+}
+
+impl Settings {
+    /// The settings `text` holds.
+    ///
+    /// # Errors
+    ///
+    /// Tells what in `text` is not a mapping of settings, or which setting cannot be used.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        // a document with nothing in it is no value at all
+        let settings = serde_norway::from_str::<Option<Self>>(text)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| error.to_string())?;
+        if let Some(folder) = &settings.install_folder
+            && !folder.is_absolute()
+        {
+            return Err(format!(
+                "install_folder: {} is not an absolute path",
+                folder.display()
+            ));
+        }
+        Ok(settings)
+    }
+
+    /// The settings kept at `path`: the defaults when there are none, and also when they
+    /// cannot be read, with why not.
+    #[must_use]
+    pub fn load(path: &Path) -> (Self, Option<String>) {
+        let read = match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return (Self::default(), None);
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        match read {
+            Ok(settings) => (settings, None),
+            Err(error) => (
+                Self::default(),
+                Some(format!("{}: {error}", path.display())),
+            ),
+        }
+    }
+
+    /// Keeps the settings at `path` for the next start, making its folder if need be. The file
+    /// is written whole beside it first, so that a failure leaves the one before.
+    ///
+    /// # Errors
+    ///
+    /// Tells, with the path, why the file could not be written.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let at = |error: std::io::Error| format!("{}: {error}", path.display());
+        let text = serde_norway::to_string(self).map_err(|error| error.to_string())?;
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(at)?;
+        }
+        let mut new = path.as_os_str().to_owned();
+        new.push(".new");
+        let new = PathBuf::from(new);
+        std::fs::write(&new, text).map_err(at)?;
+        std::fs::rename(&new, path).map_err(|error| {
+            let _ = std::fs::remove_file(&new);
+            at(error)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_file_or_one_of_comments_means_the_defaults() {
+        for text in ["", "# nothing chosen yet\n", "{}"] {
+            assert_eq!(Settings::parse(text), Ok(Settings::default()), "{text:?}");
+        }
+        assert_eq!(
+            Settings::default().theme,
+            ThemeChoice::Auto,
+            "the system's theme"
+        );
+        assert_eq!(
+            Settings::default().install_folder,
+            None,
+            "the default folder"
+        );
+    }
+
+    #[test]
+    fn the_choices_written_come_back() {
+        let folder = std::env::temp_dir().join("image desk").join("フォルダ");
+        let chosen = Settings {
+            theme: ThemeChoice::Dark,
+            install_folder: Some(folder),
+        };
+        let text = serde_norway::to_string(&chosen).unwrap();
+        assert_eq!(Settings::parse(&text), Ok(chosen), "{text}");
+        assert_eq!(
+            Settings::parse("theme: light\n").map(|s| s.theme),
+            Ok(ThemeChoice::Light)
+        );
+    }
+
+    #[test]
+    fn the_default_folder_is_not_written() {
+        let text = serde_norway::to_string(&Settings::default()).unwrap();
+        assert!(!text.contains("install_folder"), "{text}");
+    }
+
+    #[test]
+    fn a_theme_it_does_not_know_or_a_relative_folder_is_refused() {
+        let theme = Settings::parse("theme: sepia\n").unwrap_err();
+        assert!(theme.contains("sepia"), "{theme}");
+        for folder in ["models", "''"] {
+            let error = Settings::parse(&format!("install_folder: {folder}\n")).unwrap_err();
+            assert!(error.contains("install_folder"), "{folder}: {error}");
+        }
+        let error = Settings::parse("- a list\n").unwrap_err();
+        assert!(!error.is_empty(), "a list is not a mapping");
+    }
+
+    #[test]
+    fn no_file_means_the_defaults_and_no_trouble() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, trouble) = Settings::load(&dir.path().join("launcher.yaml"));
+        assert_eq!(settings, Settings::default());
+        assert_eq!(trouble, None);
+    }
+
+    #[test]
+    fn a_file_it_cannot_read_means_the_defaults_and_says_which_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher.yaml");
+        std::fs::write(&path, "theme: [dark\n").unwrap();
+        let (settings, trouble) = Settings::load(&path);
+        assert_eq!(settings, Settings::default());
+        let trouble = trouble.expect("the trouble is told");
+        assert!(
+            trouble.starts_with(&path.display().to_string()),
+            "{trouble}"
+        );
+
+        let (settings, trouble) = Settings::load(dir.path());
+        assert_eq!(settings, Settings::default(), "a folder is no file");
+        assert!(trouble.is_some(), "a folder is no file");
+    }
+
+    #[test]
+    fn what_is_saved_is_loaded_again_and_its_folder_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image-desk").join("launcher.yaml");
+        let chosen = Settings {
+            theme: ThemeChoice::Light,
+            install_folder: Some(dir.path().join("desk")),
+        };
+        chosen.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), (chosen.clone(), None));
+
+        let again = Settings {
+            install_folder: None,
+            ..chosen
+        };
+        again.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), (again, None), "saved over");
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["launcher.yaml"], "nothing is left beside it");
+    }
+
+    #[test]
+    fn a_file_it_cannot_write_is_told_with_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("a file");
+        std::fs::write(&blocked, "").unwrap();
+        let path = blocked.join("launcher.yaml");
+        let error = Settings::default().save(&path).unwrap_err();
+        assert!(error.starts_with(&path.display().to_string()), "{error}");
+    }
+}

@@ -1,0 +1,110 @@
+//! Pictures of the launcher's window as GPUI draws it, with no display: the platform's real text
+//! system lays the window out and its real renderer (wgpu on Linux) draws the frame into an
+//! image. The window shows the folders a Windows user would see.
+//!
+//!   cargo run -p image-desk-launcher --example screenshot -- DIR
+//!
+//! writes into DIR, at a scale of 2 (as a display of 200%): `launcher-dark.png` (Sumi, the default folder),
+//! `launcher-light.png` (Kinari, a folder chosen on another drive) and `launcher-narrow.png`
+//! (Sumi at the smallest size, with a long folder and a settings file that could not be read).
+
+use std::{path::PathBuf, process::ExitCode, sync::Arc};
+
+use gpui::{AppContext as _, HeadlessAppContext, px, size};
+use image_desk_launcher::{
+    settings::{Settings, ThemeChoice},
+    ui::{Launcher, Places},
+};
+
+struct Shot {
+    file: &'static str,
+    width: f32,
+    height: f32,
+    theme: ThemeChoice,
+    install_folder: Option<&'static str>,
+    settings_trouble: Option<&'static str>,
+}
+
+const SHOTS: [Shot; 3] = [
+    Shot {
+        file: "launcher-dark.png",
+        width: 600.,
+        height: 400.,
+        theme: ThemeChoice::Dark,
+        install_folder: None,
+        settings_trouble: None,
+    },
+    Shot {
+        file: "launcher-light.png",
+        width: 600.,
+        height: 400.,
+        theme: ThemeChoice::Light,
+        install_folder: Some(r"D:\image-desk"),
+        settings_trouble: None,
+    },
+    Shot {
+        file: "launcher-narrow.png",
+        width: 360.,
+        height: 300.,
+        theme: ThemeChoice::Dark,
+        install_folder: Some(r"E:\とても長い名前のフォルダ\image-desk-models-and-comfyui\置き場"),
+        settings_trouble: Some(
+            r"C:\Users\you\AppData\Roaming\image-desk\launcher.yaml: did not find expected ',' or ']'",
+        ),
+    },
+];
+
+fn main() -> ExitCode {
+    let Some(out) = std::env::args_os().nth(1).map(PathBuf::from) else {
+        eprintln!("usage: screenshot DIR");
+        return ExitCode::from(2);
+    };
+    match shoot(&out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("screenshot: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    std::fs::create_dir_all(out)?;
+    let text_system = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(()),
+        gpui_platform::current_headless_renderer,
+    );
+    let places = Places {
+        // never written: nothing is chosen in the pictures
+        settings: std::env::temp_dir().join("image-desk-launcher-screenshot.yaml"),
+        default_folder: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
+    };
+    for shot in &SHOTS {
+        let settings = Settings {
+            theme: shot.theme,
+            install_folder: shot.install_folder.map(PathBuf::from),
+        };
+        let places = places.clone();
+        let window = cx.open_window(size(px(shot.width), px(shot.height)), |window, cx| {
+            cx.new(|cx| {
+                Launcher::new(
+                    places,
+                    settings,
+                    shot.settings_trouble.map(str::to_owned),
+                    window,
+                    cx,
+                )
+            })
+        })?;
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, _| window.refresh())?;
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into())?;
+        let path = out.join(shot.file);
+        image.save(&path)?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}

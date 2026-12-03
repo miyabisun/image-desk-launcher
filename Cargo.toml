@@ -1,0 +1,29 @@
+[package]
+name = "image-desk-launcher"
+version.workspace = true
+description = "The window that installs and starts image-desk on Windows"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# GPUI is published as weekly snapshots of Zed (gpui-pre); any snapshot may change its API, so
+# the version is pinned exactly and raised on purpose.
+gpui = { package = "gpui-pre", version = "=0.3.11" }
+# On Linux, windows on X11 and Wayland and the real text system: without them the launcher could
+# only run headless there.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["wayland", "x11"] }
+image-desk-paths = { path = "../paths" }
+serde.workspace = true
+serde_norway.workspace = true
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }
+# The real renderer and text system of the platform, for the window's pictures
+# (examples/screenshot.rs).
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["test-support", "wayland", "x11"] }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

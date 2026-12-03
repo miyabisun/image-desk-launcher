@@ -1,0 +1,114 @@
+//! The design tokens of `DESIGN.md` for the window: Sumi (dark) and Kinari (light), chosen in
+//! the window or following the system (自動).
+
+use gpui::{Hsla, Pixels, WindowAppearance, px, rgb, rgba};
+
+use crate::settings::ThemeChoice;
+
+pub const SP_2: Pixels = px(8.);
+pub const SP_3: Pixels = px(12.);
+pub const SP_4: Pixels = px(16.);
+pub const SP_5: Pixels = px(24.);
+
+pub const RADIUS_SM: Pixels = px(6.);
+
+/// The sizes of the typography roles: title, body, label and body-sm.
+pub const FS_TITLE: Pixels = px(17.);
+pub const FS_BODY: Pixels = px(16.);
+pub const FS_LABEL: Pixels = px(15.);
+pub const FS_SM: Pixels = px(14.);
+
+/// The padding of a button: 8px above and below, 14px at the sides.
+pub const BUTTON_PAD_Y: Pixels = px(8.);
+pub const BUTTON_PAD_X: Pixels = px(14.);
+
+/// The system's UI font, for the design's `system-ui`: Yu Gothic UI has the Japanese of the
+/// window on Windows.
+#[cfg(windows)]
+pub const FONT: &str = "Yu Gothic UI";
+#[cfg(not(windows))]
+pub const FONT: &str = ".SystemUIFont";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Theme {
+    pub dark: bool,
+    pub surface: Hsla,
+    pub surface_raised: Hsla,
+    pub on_surface: Hsla,
+    pub muted: Hsla,
+    pub border: Hsla,
+    pub accent: Hsla,
+    pub accent_subtle: Hsla,
+    pub danger: Hsla,
+    pub hover: Hsla,
+}
+
+impl Theme {
+    #[must_use]
+    pub fn sumi() -> Self {
+        Self {
+            dark: true,
+            surface: rgb(0x0019_1919).into(),
+            surface_raised: rgb(0x0023_2323).into(),
+            on_surface: rgb(0x00e6_e6e6).into(),
+            muted: rgb(0x009a_9a9a).into(),
+            border: rgb(0x0033_3333).into(),
+            accent: rgb(0x00e0_a800).into(),
+            accent_subtle: rgba(0xe0a8_0026).into(),
+            danger: rgb(0x00ff_6b6b).into(),
+            hover: rgb(0x0033_3333).into(),
+        }
+    }
+
+    #[must_use]
+    pub fn kinari() -> Self {
+        Self {
+            dark: false,
+            surface: rgb(0x00fa_f6ef).into(),
+            surface_raised: rgb(0x00ff_fdf8).into(),
+            on_surface: rgb(0x003a_2f28).into(),
+            muted: rgb(0x006f_6257).into(),
+            border: rgb(0x00e3_d9c9).into(),
+            accent: rgb(0x009a_6a00).into(),
+            accent_subtle: rgba(0x9a6a_001a).into(),
+            danger: rgb(0x009c_2b1d).into(),
+            hover: rgba(0x9a6a_001a).into(),
+        }
+    }
+
+    /// The theme chosen, the system's for 自動.
+    #[must_use]
+    pub fn chosen(choice: ThemeChoice, appearance: WindowAppearance) -> Self {
+        match choice {
+            ThemeChoice::Light => Self::kinari(),
+            ThemeChoice::Dark => Self::sumi(),
+            ThemeChoice::Auto => match appearance {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => Self::kinari(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::sumi(),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_follows_the_system_and_the_others_do_not() {
+        for appearance in [WindowAppearance::Light, WindowAppearance::VibrantLight] {
+            assert_eq!(
+                Theme::chosen(ThemeChoice::Auto, appearance),
+                Theme::kinari()
+            );
+            assert_eq!(Theme::chosen(ThemeChoice::Dark, appearance), Theme::sumi());
+        }
+        for appearance in [WindowAppearance::Dark, WindowAppearance::VibrantDark] {
+            assert_eq!(Theme::chosen(ThemeChoice::Auto, appearance), Theme::sumi());
+            assert_eq!(
+                Theme::chosen(ThemeChoice::Light, appearance),
+                Theme::kinari()
+            );
+        }
+    }
+}
