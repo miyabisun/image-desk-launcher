@@ -898,8 +898,12 @@ fn models_of(places: &Places) -> PathBuf {
 /// Puts the files of the built-in model `id` into `models` as a fetch leaves them: each in its
 /// place (a few bytes stand for it), checked and marked; and keeps that it was asked for.
 fn fetched_already(models: &Path, id: &str) {
-    let catalog = built_in();
-    for want in wants(&catalog, catalog.model(id).unwrap()) {
+    fetched_already_of(models, &built_in(), id);
+}
+
+/// Puts the files of the model `id` of `catalog` into `models`, as `fetched_already` does.
+fn fetched_already_of(models: &Path, catalog: &image_desk_catalog::Catalog, id: &str) {
+    for want in wants(catalog, catalog.model(id).unwrap()) {
         let place = shelf::place(models, &want.path);
         std::fs::create_dir_all(place.parent().unwrap()).unwrap();
         std::fs::write(&place, want.path.as_bytes()).unwrap();
@@ -1073,13 +1077,23 @@ fn a_fetch_that_failed_says_why_until_it_is_asked_again(cx: &mut TestAppContext)
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     click(vcx, &format!("button-fetch-{TURBO}"));
-    let why = "anima-turbo-v1.2.safetensors: https://huggingface.co/x: 配布元が認証を求めています（HTTP 401）";
+    let why = "本体: 配布元が認証を求めています（HTTP 401）";
     tell_fetch(
         &fake,
         vcx,
         download::Event::Ended(Outcome::Failed(why.to_owned())),
     );
-    assert!(shows(vcx, &format!("取得できませんでした: {why}")));
+    assert!(shows(vcx, &format!("{why}（詳しくはログ）")));
+    // the log has it in full
+    assert_eq!(
+        fake.fetches.borrow()[0].log,
+        layout_of(&places.default_folder).logs().join("models.log")
+    );
+    click(vcx, &format!("button-model-log-{TURBO}"));
+    assert_eq!(
+        *fake.opened.borrow(),
+        [fake.fetches.borrow()[0].log.clone()]
+    );
     // nothing of it came: it is not asked for any more, and is fetched anew
     assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 5.67 GB"));
     assert_eq!(
@@ -1089,6 +1103,45 @@ fn a_fetch_that_failed_says_why_until_it_is_asked_again(cx: &mut TestAppContext)
     click(vcx, &format!("button-fetch-{TURBO}"));
     assert_eq!(fake.fetches.borrow().len(), 2);
     assert!(bounds(vcx, &format!("trouble-model-{TURBO}")).is_none());
+}
+
+#[gpui::test]
+fn a_fetch_cut_off_says_when_it_goes_on_and_a_stop_stops_the_wait(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    tell_fetch(&fake, vcx, download::Event::File(0));
+    tell_fetch(
+        &fake,
+        vcx,
+        download::Event::Checking {
+            done: 800_000_000,
+            of: 1_600_000_000,
+        },
+    );
+    assert!(said_of(
+        vcx,
+        "照合中・1/4 本体を照合しています（0.80 / 1.60 GB）"
+    ));
+    let bar = bounds(vcx, &format!("progress-model-{TURBO}")).expect("its bar");
+    assert!(bar.size.width > px(0.));
+    tell_fetch(&fake, vcx, download::Event::Fetched(1_700_000_000));
+    tell_fetch(
+        &fake,
+        vcx,
+        download::Event::Waiting {
+            seconds: 8,
+            attempt: 3,
+        },
+    );
+    assert!(said_of(
+        vcx,
+        "取得中・回線が切れました。8 秒後に続きから取得します（3/5）"
+    ));
+    click(vcx, &format!("button-stop-{TURBO}"));
+    assert_eq!(fake.stops(), 1, "the wait is stopped with it");
 }
 
 #[gpui::test]
@@ -1291,6 +1344,145 @@ fn a_catalog_that_cannot_be_read_or_used_says_why_and_the_others_stay(cx: &mut T
     vcx.simulate_input("x");
     vcx.run_until_parked();
     assert!(bounds(vcx, "trouble-catalog").is_none());
+
+    // one that could not be read, of which nothing is known, is taken out at once
+    click(vcx, "button-remove-catalog-1");
+    assert!(bounds(vcx, "confirm-drop").is_none());
+    assert_eq!(kept(&places).0.catalogs, [broken.display().to_string()]);
+}
+
+/// A catalog of the model `id` loading a checkpoint of its own and the VAE of the built-in
+/// Anima models.
+fn sharing(id: &str) -> String {
+    let built_in = built_in();
+    let vae = built_in.file("vae/qwen_image_vae.safetensors").unwrap();
+    format!(
+        "\
+files:
+  checkpoints/{id}.safetensors:
+    url: https://example.com/{id}.safetensors
+    sha256: {}
+    size: 2000000000
+    role: model
+  vae/qwen_image_vae.safetensors:
+    url: {}
+    sha256: {}
+    size: {}
+    role: vae
+models:
+  - id: {id}
+    family: sdxl
+    name: Sample {id}
+    files:
+      - path: checkpoints/{id}.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 5, sampler: euler, scheduler: normal}}
+    gacha: {{cut: 0.3}}
+",
+        "0".repeat(64),
+        vae.url,
+        vae.sha256,
+        vae.size
+    )
+}
+
+#[gpui::test]
+fn a_catalog_taken_out_with_files_of_its_models_asks_whether_they_go_too(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let models = models_of(&places);
+    let file = dir.path().join("sharing.yaml");
+    std::fs::write(&file, sharing("sharing")).unwrap();
+    let mut catalog = built_in();
+    catalog
+        .merge(image_desk_catalog::parse(&sharing("sharing")).unwrap())
+        .unwrap();
+    fetched_already(&models, TURBO);
+    fetched_already_of(&models, &catalog, "sharing");
+    let body = shelf::place(&models, "checkpoints/sharing.safetensors");
+    let vae = shelf::place(&models, "vae/qwen_image_vae.safetensors");
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    type_catalog(vcx, &file.display().to_string());
+    assert!(said_of(vcx, "導入済み・合計 2.25 GB"));
+
+    click(vcx, "button-remove-catalog-0");
+    assert!(bounds(vcx, "confirm-drop").is_some());
+    assert!(shows(vcx, &format!("本体: {}", body.display())));
+    assert!(shows(
+        vcx,
+        &format!("VAE: {}（Anima Turbo v1.2 が使います）", vae.display())
+    ));
+    click(vcx, "button-drop-cancel");
+    assert!(bounds(vcx, "confirm-drop").is_none());
+    assert_eq!(kept(&places).0.catalogs.len(), 1, "nothing taken out");
+
+    // the catalog alone: the files stay
+    click(vcx, "button-remove-catalog-0");
+    click(vcx, "button-drop-alone");
+    assert_eq!(kept(&places).0.catalogs, Vec::<String>::new());
+    assert!(!shows(vcx, "Sample sharing"));
+    assert!(body.exists() && vae.exists());
+
+    // and with the files: those of its models alone go
+    type_catalog(vcx, &file.display().to_string());
+    click(vcx, "button-remove-catalog-0");
+    click(vcx, "button-drop-with-files");
+    assert_eq!(kept(&places).0.catalogs, Vec::<String>::new());
+    assert!(!body.exists(), "its model's own file goes");
+    assert!(vae.exists(), "the VAE another model needs stays");
+    assert!(
+        !crate::models::shelf::Shelf::look(&models, &catalog).asked("sharing"),
+        "nor is it asked for"
+    );
+    assert!(
+        said_of(vcx, "導入済み・合計 5.67 GB"),
+        "Anima Turbo is whole"
+    );
+}
+
+#[gpui::test]
+fn a_catalog_of_the_web_is_shown_from_the_copy_read_last_while_it_cannot_be_read(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let url = "https://example.com/models.yaml";
+    let copy = crate::models::catalogs::copy_of(places.settings.parent().unwrap(), url);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    type_catalog(vcx, url);
+    let (_, reply) = fake.reads.borrow_mut().remove(0);
+    reply(Ok(extra("extra-web")));
+    vcx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), extra("extra-web"));
+
+    // the next start: shown from the copy while it is read, and when it cannot be
+    let mut next = TestAppContext::single();
+    let fake = Rc::new(Fake::default());
+    let (_, again) = open_with(&mut next, &places, Rc::clone(&fake));
+    assert!(shows(again, "Sample extra-web"));
+    assert!(shows(
+        again,
+        "読み込み中。前回読めた内容で表示しています（モデル 1 件）"
+    ));
+    let (_, reply) = fake.reads.borrow_mut().remove(0);
+    reply(Err("HTTP 503 Service Unavailable".to_owned()));
+    again.run_until_parked();
+    assert!(shows(again, "Sample extra-web"));
+    assert!(shows(
+        again,
+        "読み込めませんでした: HTTP 503 Service Unavailable"
+    ));
+    assert!(shows(
+        again,
+        "前回読めた内容で表示しています（モデル 1 件）"
+    ));
+
+    // taken out, its copy goes with it
+    click(again, "button-remove-catalog-0");
+    assert!(!copy.exists());
+    assert!(!shows(again, "Sample extra-web"));
 }
 
 #[gpui::test]

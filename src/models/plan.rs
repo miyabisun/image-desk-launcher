@@ -126,15 +126,15 @@ pub fn to_come<'a>(
         .sum()
 }
 
-/// What removing `model` lets go and what it leaves, the models of `busy` (being fetched or
-/// waiting to be) needing their files.
+/// What removing the models `removing` (one, or those of a catalog) lets go and what it leaves,
+/// the models of `busy` (being fetched or waiting to be) needing their files.
 #[must_use]
-pub fn removal(catalog: &Catalog, model: &Model, shelf: &Shelf, busy: &[&str]) -> Removal {
+pub fn removal(catalog: &Catalog, removing: &[&Model], shelf: &Shelf, busy: &[&str]) -> Removal {
     let staying: Vec<&Model> = catalog
         .models
         .iter()
         .filter(|other| {
-            other.id != model.id
+            !removing.iter().any(|model| model.id == other.id)
                 && (usable(other, shelf) || shelf.asked(&other.id) || busy.contains(&&*other.id))
         })
         .collect();
@@ -142,8 +142,9 @@ pub fn removal(catalog: &Catalog, model: &Model, shelf: &Shelf, busy: &[&str]) -
         gone: Vec::new(),
         kept: Vec::new(),
     };
-    for want in wants(catalog, model) {
-        if shelf.held(&want.path) == Held::Missing {
+    let mut seen = BTreeSet::new();
+    for want in removing.iter().flat_map(|model| wants(catalog, model)) {
+        if shelf.held(&want.path) == Held::Missing || !seen.insert(want.path.clone()) {
             continue;
         }
         let by: Vec<String> = staying
@@ -372,7 +373,7 @@ mod tests {
     fn removing_a_model_keeps_the_files_a_model_that_is_usable_needs() {
         let catalog = catalog();
         let all = shelf(&checked(&[TURBO, FINE, TE, VAE, TAE]), &["turbo"]);
-        let removal = removal(&catalog, model(&catalog, "turbo"), &all, &[]);
+        let removal = removal(&catalog, &[model(&catalog, "turbo")], &all, &[]);
         assert_eq!(paths(&removal.gone), [TURBO]);
         let kept: Vec<_> = removal
             .kept
@@ -393,7 +394,7 @@ mod tests {
             &checked(&[FINE, OTHER, TE, OTHER_TE, VAE, TAE]),
             &["fine", "other"],
         );
-        let removal = super::removal(&catalog, model(&catalog, "fine"), &rest, &[]);
+        let removal = super::removal(&catalog, &[model(&catalog, "fine")], &rest, &[]);
         assert_eq!(paths(&removal.gone), [FINE, TE]);
         assert_eq!(
             removal
@@ -418,18 +419,18 @@ mod tests {
             (vec!["turbo"], vec!["fine"]),
             (vec!["turbo", "fine"], vec![]),
         ] {
-            let removal = removal(&catalog, turbo, &shelf(&files, &asked), &busy);
+            let removal = removal(&catalog, &[turbo], &shelf(&files, &asked), &busy);
             assert_eq!(paths(&removal.gone), [TURBO], "{asked:?} {busy:?}");
             assert_eq!(removal.kept.len(), 3, "{asked:?} {busy:?}");
         }
         // nobody needs them: fine was asked for, and nothing of it came
-        let removal = removal(&catalog, turbo, &shelf(&files, &["turbo"]), &[]);
+        let removal = removal(&catalog, &[turbo], &shelf(&files, &["turbo"]), &[]);
         assert_eq!(paths(&removal.gone), [TURBO, TE, VAE, TAE]);
         assert!(removal.kept.is_empty());
         let other = model(&catalog, "other");
         let removal = super::removal(
             &catalog,
-            other,
+            &[other],
             &shelf(&checked(&[OTHER, OTHER_TE, VAE, TAE]), &["other", "turbo"]),
             &[],
         );
@@ -451,12 +452,12 @@ mod tests {
             ],
             &["turbo"],
         );
-        let removal = removal(&catalog, model(&catalog, "turbo"), &some, &[]);
+        let removal = removal(&catalog, &[model(&catalog, "turbo")], &some, &[]);
         assert_eq!(paths(&removal.gone), [TURBO, TE, VAE]);
         assert!(removal.kept.is_empty());
         let nothing = super::removal(
             &catalog,
-            model(&catalog, "turbo"),
+            &[model(&catalog, "turbo")],
             &shelf(&[], &["turbo"]),
             &[],
         );
@@ -464,16 +465,38 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_models_of_a_catalog_names_each_file_once_and_keeps_what_others_need() {
+        let catalog = catalog();
+        let all = shelf(
+            &checked(&[TURBO, FINE, LORA, TE, VAE, TAE, OTHER, OTHER_TE]),
+            &[],
+        );
+        let removing = [model(&catalog, "turbo"), model(&catalog, "styled")];
+        let removal = super::removal(&catalog, &removing, &all, &[]);
+        assert_eq!(paths(&removal.gone), [TURBO, LORA], "once each");
+        let kept: Vec<_> = removal
+            .kept
+            .iter()
+            .map(|(want, by)| (want.path.as_str(), by.len()))
+            .collect();
+        assert_eq!(
+            kept,
+            [(TE, 1), (VAE, 2), (TAE, 2)],
+            "fine and other need them, not the models removed"
+        );
+    }
+
+    #[test]
     fn a_model_that_shares_its_model_file_keeps_it_while_the_other_is_usable() {
         let catalog = catalog();
         let all = shelf(&checked(&[TURBO, LORA, TE, VAE, TAE]), &["styled"]);
         // turbo is usable with what styled fetched
-        let removal = removal(&catalog, model(&catalog, "styled"), &all, &[]);
+        let removal = removal(&catalog, &[model(&catalog, "styled")], &all, &[]);
         assert_eq!(paths(&removal.gone), [LORA]);
         assert_eq!(removal.kept.len(), 4);
         // with its LoRA gone, styled is no more usable, nor asked for
         let after = shelf(&checked(&[TURBO, TE, VAE, TAE]), &[]);
-        let removal = super::removal(&catalog, model(&catalog, "turbo"), &after, &[]);
+        let removal = super::removal(&catalog, &[model(&catalog, "turbo")], &after, &[]);
         assert_eq!(paths(&removal.gone), [TURBO, TE, VAE, TAE]);
     }
 }

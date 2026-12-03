@@ -2,11 +2,12 @@
 //! SHA-256. It comes into a part beside its place (`<name>.part`) and takes its place once it
 //! checks, so a file in its place is always whole. A fetch that is stopped, cut off or ended
 //! with the launcher leaves its part, and the next one goes on from where the part ends; a part
-//! that turns out not to check is let go.
+//! that turns out not to check is let go. A fetch that failed says whether asking again may go
+//! on (`Miss::Cut`) or not (`Miss::Failed`), in a few words and in full.
 
 use std::{
     fs::{File, OpenOptions},
-    io::{Read as _, Write as _},
+    io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -33,6 +34,44 @@ pub struct Pin<'a> {
     pub size: u64,
 }
 
+/// What a fetch tells as it goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// So many bytes of what the part holds, of `of`, are read to check them.
+    Checking { done: u64, of: u64 },
+    /// So many bytes of the file, of `of`, are there.
+    Fetched { done: u64, of: u64 },
+}
+
+/// Why something failed: in a few words for the window, and in full (the address, the values,
+/// the cause) for the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Why {
+    pub short: String,
+    pub full: String,
+}
+
+/// Why a fetch did not put the file in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Miss {
+    Stopped,
+    /// It may pass, and asking again goes on from what came: no connection, one cut off or
+    /// stalled, or a publisher failing for now (5xx).
+    Cut(Why),
+    /// Asking again would not change it: the publisher refused, the file did not check, or it
+    /// could not be written.
+    Failed(Why),
+}
+
+impl From<Miss> for Halt {
+    fn from(miss: Miss) -> Self {
+        match miss {
+            Miss::Stopped => Self::Stopped,
+            Miss::Cut(why) | Miss::Failed(why) => Self::Failed(why.full),
+        }
+    }
+}
+
 /// The part a file to be at `to` comes into.
 #[must_use]
 pub fn part(to: &Path) -> PathBuf {
@@ -51,6 +90,8 @@ pub enum Answer {
     Restart,
     /// The publisher has nothing from `from` on: the part is let go and all is asked for.
     Again,
+    /// The publisher fails for now, for this reason: it may be asked again later.
+    Failing(String),
     /// Nothing comes, for this reason.
     Refused(String),
 }
@@ -74,6 +115,7 @@ pub fn answer(status: u16, range: Option<&str>, from: u64, size: u64) -> Answer 
             "配布元が取得を許していません（HTTP 403）。認証の要る配布元かもしれません".to_owned(),
         ),
         404 | 410 => Answer::Refused(format!("配布元にファイルがありません（HTTP {status}）")),
+        500..=599 => Answer::Failing(format!("配布元が HTTP {status} を返しました")),
         _ => Answer::Refused(format!("配布元が HTTP {status} を返しました")),
     }
 }
@@ -103,6 +145,36 @@ pub fn text(url: &str) -> Result<String, String> {
     response.text().map_err(|error| whole(&error))
 }
 
+/// A failure of the fetch of `url` that may pass: `short`, and in full with `detail`.
+fn cut_off(url: &str, short: &str, detail: Option<&dyn std::fmt::Display>) -> Miss {
+    Miss::Cut(Why {
+        short: short.to_owned(),
+        full: match detail {
+            Some(detail) => format!("{url}: {short}: {detail}"),
+            None => format!("{url}: {short}"),
+        },
+    })
+}
+
+/// A failure of the fetch of `url` that will not pass.
+fn failed(url: &str, short: &str, detail: Option<&dyn std::fmt::Display>) -> Miss {
+    Miss::Failed(Why {
+        short: short.to_owned(),
+        full: match detail {
+            Some(detail) => format!("{url}: {short}: {detail}"),
+            None => format!("{url}: {short}"),
+        },
+    })
+}
+
+/// The part at `path` could not be read or written.
+fn unwritten(path: &Path, error: &std::io::Error) -> Miss {
+    Miss::Failed(Why {
+        short: "書き込めませんでした".to_owned(),
+        full: format!("{}: {error}", path.display()),
+    })
+}
+
 pub struct Fetcher {
     client: reqwest::blocking::Client,
 }
@@ -116,7 +188,8 @@ impl Fetcher {
     }
 
     /// Fetches `pin` to `to`, going on from the part a fetch before left, telling `progress`
-    /// the bytes there are of all. Setting `stop` stops it, leaving the part.
+    /// how much of the part is read to check it and how much of the file has come. Setting
+    /// `stop` stops it, leaving the part.
     ///
     /// # Errors
     ///
@@ -126,23 +199,31 @@ impl Fetcher {
         pin: &Pin,
         to: &Path,
         stop: &AtomicBool,
-        progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<(), Halt> {
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(), Miss> {
         let part = part(to);
-        let at = |error: &dyn std::fmt::Display| Halt::Failed(format!("{}: {error}", pin.url));
         let mut from = std::fs::metadata(&part).map_or(0, |meta| meta.len());
         if from > pin.size {
             from = 0;
         }
         // what the part holds already is checked along with what comes
         let mut digest = if from > 0 {
-            let held = File::open(&part).map_err(|error| at(&error))?;
-            digest(held, from, stop, &mut |_| {})?
+            let held = File::open(&part).map_err(|error| unwritten(&part, &error))?;
+            digest(held, from, stop, &mut |done| {
+                progress(Progress::Checking { done, of: from });
+            })
+            .map_err(|halt| match halt {
+                Halt::Stopped => Miss::Stopped,
+                Halt::Failed(why) => Miss::Failed(Why {
+                    short: "途中のファイルを読めませんでした".to_owned(),
+                    full: format!("{}: {why}", part.display()),
+                }),
+            })?
         } else {
             Sha256::new()
         };
         if from < pin.size {
-            let mut response = self.ask(pin, from, &at)?;
+            let mut response = self.ask(pin, from)?;
             match answer(
                 response.status().as_u16(),
                 response
@@ -156,23 +237,25 @@ impl Fetcher {
                 Answer::Restart => (from, digest) = (0, Sha256::new()),
                 Answer::Again => {
                     (from, digest) = (0, Sha256::new());
-                    response = self.ask(pin, 0, &at)?;
-                    if let Answer::Refused(why) =
-                        answer(response.status().as_u16(), None, 0, pin.size)
-                    {
-                        return Err(at(&why));
+                    response = self.ask(pin, 0)?;
+                    match answer(response.status().as_u16(), None, 0, pin.size) {
+                        Answer::Failing(why) => return Err(cut_off(pin.url, &why, None)),
+                        Answer::Refused(why) => return Err(failed(pin.url, &why, None)),
+                        Answer::Append | Answer::Restart | Answer::Again => {}
                     }
                 }
-                Answer::Refused(why) => return Err(at(&why)),
+                Answer::Failing(why) => return Err(cut_off(pin.url, &why, None)),
+                Answer::Refused(why) => return Err(failed(pin.url, &why, None)),
             }
             let mut file = OpenOptions::new()
                 .create(true)
                 .write(true)
                 .truncate(false)
                 .open(&part)
-                .map_err(|error| at(&error))?;
-            file.set_len(from).map_err(|error| at(&error))?;
-            file.seek_end(from).map_err(|error| at(&error))?;
+                .map_err(|error| unwritten(&part, &error))?;
+            file.set_len(from)
+                .and_then(|()| file.seek(SeekFrom::Start(from)).map(|_| ()))
+                .map_err(|error| unwritten(&part, &error))?;
             come(
                 &mut response,
                 &mut file,
@@ -187,38 +270,24 @@ impl Fetcher {
         let sha256 = hex(&digest.finalize());
         if sha256 != pin.sha256 {
             let _ = std::fs::remove_file(&part);
-            return Err(at(&format!(
-                "SHA-256 が一致しません（{sha256}。決められた物は {}）",
-                pin.sha256
-            )));
+            let values = format!(
+                "{sha256}。決められた物は {}、{} バイト",
+                pin.sha256, pin.size
+            );
+            return Err(failed(pin.url, "SHA-256 が一致しません", Some(&values)));
         }
-        std::fs::rename(&part, to).map_err(|error| at(&error))
+        std::fs::rename(&part, to).map_err(|error| unwritten(to, &error))
     }
 
     /// Asks for the bytes of `pin` from `from` on.
-    fn ask(
-        &self,
-        pin: &Pin,
-        from: u64,
-        at: &dyn Fn(&dyn std::fmt::Display) -> Halt,
-    ) -> Result<reqwest::blocking::Response, Halt> {
+    fn ask(&self, pin: &Pin, from: u64) -> Result<reqwest::blocking::Response, Miss> {
         let mut request = self.client.get(pin.url);
         if from > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={from}-"));
         }
-        request.send().map_err(|error| at(&whole(&error)))
-    }
-}
-
-/// Moving a file's cursor to its end.
-trait SeekEnd {
-    fn seek_end(&mut self, at: u64) -> std::io::Result<()>;
-}
-
-impl SeekEnd for File {
-    fn seek_end(&mut self, at: u64) -> std::io::Result<()> {
-        use std::io::{Seek as _, SeekFrom};
-        self.seek(SeekFrom::Start(at)).map(|_| ())
+        request
+            .send()
+            .map_err(|error| cut_off(pin.url, "配布元につながりません", Some(&whole(&error))))
     }
 }
 
@@ -235,22 +304,22 @@ fn come(
     from: u64,
     pin: &Pin,
     stop: &AtomicBool,
-    progress: &mut dyn FnMut(u64, u64),
+    progress: &mut dyn FnMut(Progress),
     part: &Path,
-) -> Result<(), Halt> {
-    let at = |error: &dyn std::fmt::Display| Halt::Failed(format!("{}: {error}", pin.url));
+) -> Result<(), Miss> {
     let cut = |done: u64, why: &dyn std::fmt::Display| {
-        at(&format!(
-            "途中で切れました（{done} / {} バイト）: {why}",
-            pin.size
-        ))
+        cut_off(
+            pin.url,
+            "途中で切れました",
+            Some(&format!("{done} / {} バイト: {why}", pin.size)),
+        )
     };
     let mut buffer = vec![0; CHUNK];
     let (mut done, mut told) = (from, from);
-    progress(done, pin.size);
+    progress(Progress::Fetched { done, of: pin.size });
     while done < pin.size {
         if stop.load(Ordering::Relaxed) {
-            return Err(Halt::Stopped);
+            return Err(Miss::Stopped);
         }
         let read = response
             .read(&mut buffer)
@@ -262,46 +331,51 @@ fn come(
         let read = read.min(usize::try_from(pin.size - done).unwrap_or(usize::MAX));
         digest.update(&buffer[..read]);
         file.write_all(&buffer[..read])
-            .map_err(|error| at(&format!("{}: {error}", part.display())))?;
+            .map_err(|error| unwritten(part, &error))?;
         done += read as u64;
         if done - told >= TELL_EVERY || done == pin.size {
-            progress(done, pin.size);
+            progress(Progress::Fetched { done, of: pin.size });
             told = done;
         }
     }
-    file.sync_all().map_err(|error| at(&error))?;
+    file.sync_all().map_err(|error| unwritten(part, &error))?;
     // what would come beyond its size is another file than the one pinned
     let mut more = [0; 1];
     if matches!(response.read(&mut more), Ok(read) if read > 0) {
         let _ = std::fs::remove_file(part);
-        return Err(at(&format!(
-            "決められた大きさ（{} バイト）を超えました",
-            pin.size
-        )));
+        let size = format!("{} バイト", pin.size);
+        return Err(failed(pin.url, "決められた大きさを超えました", Some(&size)));
     }
     Ok(())
 }
 
-/// Whether the file at `path` is the one of `pin`, reading it all; `stop` stops the reading.
+/// Whether the file at `path` is the one of `pin`, reading it all and telling `progress` how
+/// much of it is read; `stop` stops the reading.
 ///
 /// # Errors
 ///
 /// When it is stopped.
-pub fn checks(path: &Path, pin: &Pin, stop: &AtomicBool) -> Result<bool, Halt> {
+pub fn checks(
+    path: &Path,
+    pin: &Pin,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<bool, Halt> {
     let Ok(file) = File::open(path) else {
         return Ok(false);
     };
     if file.metadata().map(|meta| meta.len()).ok() != Some(pin.size) {
         return Ok(false);
     }
-    match digest(file, pin.size, stop, &mut |_| {}) {
+    match digest(file, pin.size, stop, &mut |done| progress(done, pin.size)) {
         Ok(digest) => Ok(hex(&digest.finalize()) == pin.sha256),
         Err(Halt::Stopped) => Err(Halt::Stopped),
         Err(Halt::Failed(_)) => Ok(false),
     }
 }
 
-/// The SHA-256 of the first `length` bytes of `file`, telling `progress` how many are read.
+/// The SHA-256 of the first `length` bytes of `file`, telling `progress` how many are read
+/// every so often and at the end.
 fn digest(
     mut file: File,
     length: u64,
@@ -310,7 +384,7 @@ fn digest(
 ) -> Result<Sha256, Halt> {
     let mut digest = Sha256::new();
     let mut buffer = vec![0; CHUNK];
-    let mut done = 0;
+    let (mut done, mut told) = (0, 0);
     while done < length {
         if stop.load(Ordering::Relaxed) {
             return Err(Halt::Stopped);
@@ -324,7 +398,10 @@ fn digest(
         }
         digest.update(&buffer[..read]);
         done += read as u64;
-        progress(done);
+        if done - told >= 64 * TELL_EVERY || done == length {
+            progress(done);
+            told = done;
+        }
     }
     Ok(digest)
 }
@@ -367,8 +444,11 @@ mod tests {
     }
 
     struct Fetched {
-        result: Result<(), Halt>,
+        result: Result<(), Miss>,
+        /// What came, as told.
         told: Vec<(u64, u64)>,
+        /// What was read of the part, as told.
+        checked: Vec<(u64, u64)>,
     }
 
     fn pin_of<'a>(url: &'a str, body: &[u8]) -> Pin<'a> {
@@ -381,16 +461,24 @@ mod tests {
 
     fn fetch(pin: &Pin, to: &Path, stop_after: Option<u64>) -> Fetched {
         let stop = AtomicBool::new(false);
-        let mut told = Vec::new();
-        let result = Fetcher::new()
-            .unwrap()
-            .fetch(pin, to, &stop, &mut |done, of| {
-                told.push((done, of));
-                if stop_after.is_some_and(|after| done >= after) {
-                    stop.store(true, Ordering::Relaxed);
-                }
-            });
-        Fetched { result, told }
+        let (mut told, mut checked) = (Vec::new(), Vec::new());
+        let result =
+            Fetcher::new()
+                .unwrap()
+                .fetch(pin, to, &stop, &mut |progress| match progress {
+                    Progress::Fetched { done, of } => {
+                        told.push((done, of));
+                        if stop_after.is_some_and(|after| done >= after) {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    Progress::Checking { done, of } => checked.push((done, of)),
+                });
+        Fetched {
+            result,
+            told,
+            checked,
+        }
     }
 
     fn entries(dir: &Path) -> Vec<String> {
@@ -402,10 +490,19 @@ mod tests {
         names
     }
 
-    fn failed(fetched: Fetched) -> String {
+    /// Why a fetch failed for good.
+    fn failed(fetched: Fetched) -> Why {
         match fetched.result {
-            Err(Halt::Failed(why)) => why,
-            other => panic!("not failed: {other:?}"),
+            Err(Miss::Failed(why)) => why,
+            other => panic!("not failed for good: {other:?}"),
+        }
+    }
+
+    /// Why a fetch failed for a reason that may pass.
+    fn cut(fetched: Fetched) -> Why {
+        match fetched.result {
+            Err(Miss::Cut(why)) => why,
+            other => panic!("not cut off: {other:?}"),
         }
     }
 
@@ -442,7 +539,17 @@ mod tests {
         assert!(why(401).contains("認証"), "{}", why(401));
         assert!(why(403).contains("認証"), "{}", why(403));
         assert!(why(404).contains("ファイルがありません"), "{}", why(404));
-        assert!(why(503).contains("503"), "{}", why(503));
+        assert!(why(429).contains("429"), "{}", why(429));
+    }
+
+    #[test]
+    fn a_publisher_failing_for_now_is_asked_again_later() {
+        for status in [500, 502, 503, 504] {
+            let Answer::Failing(why) = answer(status, None, 400, 1000) else {
+                panic!("{status}");
+            };
+            assert!(why.contains(&status.to_string()), "{why}");
+        }
     }
 
     #[test]
@@ -473,7 +580,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("a.bin");
         let stopped = fetch(&pin, &to, Some(TELL_EVERY));
-        assert_eq!(stopped.result, Err(Halt::Stopped));
+        assert_eq!(stopped.result, Err(Miss::Stopped));
         assert_eq!(entries(dir.path()), ["a.bin.part"], "not in its place");
         let kept = std::fs::metadata(part(&to)).unwrap().len();
         assert!(kept >= TELL_EVERY && kept < pin.size, "{kept}");
@@ -481,6 +588,11 @@ mod tests {
         let again = fetch(&pin, &to, None);
         assert_eq!(again.result, Ok(()));
         assert_eq!(std::fs::read(&to).unwrap(), body);
+        assert_eq!(
+            again.checked.last(),
+            Some(&(kept, kept)),
+            "what the part holds is read first"
+        );
         assert_eq!(again.told[0], (kept, pin.size), "it goes on from the part");
         assert_eq!(
             server.ranges(),
@@ -501,9 +613,15 @@ mod tests {
         let pin = pin_of(&url, &body);
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("a.bin");
-        let why = failed(fetch(&pin, &to, None));
-        assert!(why.contains("途中で切れました"), "{why}");
-        assert!(why.contains(&url), "{why}");
+        let why = cut(fetch(&pin, &to, None));
+        assert_eq!(why.short, "途中で切れました");
+        assert!(why.full.contains(&url), "{}", why.full);
+        assert!(
+            why.full
+                .contains(&format!("300000 / {} バイト", body.len())),
+            "{}",
+            why.full
+        );
         assert_eq!(
             std::fs::metadata(part(&to)).unwrap().len(),
             300_000,
@@ -556,8 +674,8 @@ mod tests {
         let mut long = body.clone();
         long.extend([0; 5]);
         std::fs::write(part(&to), &long).unwrap();
-        let why = failed(fetch(&short, &to, None));
-        assert!(why.contains("途中で切れました"), "{why}");
+        let why = cut(fetch(&short, &to, None));
+        assert_eq!(why.short, "途中で切れました");
         // as the publisher has it, from the start
         assert_eq!(
             server.ranges(),
@@ -579,14 +697,17 @@ mod tests {
             ..pin_of(&url, &other)
         };
         let why = failed(fetch(&pin, &to, None));
-        assert!(why.contains("SHA-256"), "{why}");
-        assert!(why.contains(&url), "{why}");
+        assert_eq!(why.short, "SHA-256 が一致しません");
+        for told in [url.as_str(), pin.sha256, &sha256(&other)] {
+            assert!(why.full.contains(told), "{told}: {}", why.full);
+        }
         assert_eq!(entries(dir.path()), Vec::<String>::new(), "nothing is kept");
 
         // more than its size
         let pin = pin_of(&url, &other[..10]);
         let why = failed(fetch(&pin, &to, None));
-        assert!(why.contains("大きさ"), "{why}");
+        assert_eq!(why.short, "決められた大きさを超えました");
+        assert!(why.full.contains("10 バイト"), "{}", why.full);
         assert_eq!(entries(dir.path()), Vec::<String>::new(), "nothing is kept");
 
         // a whole part that does not check is let go without asking
@@ -597,7 +718,7 @@ mod tests {
         std::fs::write(part(&to), &other).unwrap();
         let asked = server.asked().len();
         let why = failed(fetch(&pin, &to, None));
-        assert!(why.contains("SHA-256"), "{why}");
+        assert_eq!(why.short, "SHA-256 が一致しません");
         assert_eq!(server.asked().len(), asked, "nothing asked");
         assert_eq!(entries(dir.path()), Vec::<String>::new());
     }
@@ -617,10 +738,42 @@ mod tests {
             let url = server.url(path);
             let to = dir.path().join("a.bin");
             let why = failed(fetch(&pin_of(&url, b"anything"), &to, None));
-            assert!(why.contains(told), "{why}");
-            assert!(why.contains(&url), "{why}");
+            assert!(why.short.contains(told), "{}", why.short);
+            assert!(!why.short.contains(&url), "{}", why.short);
+            assert!(why.full.contains(&url), "{}", why.full);
         }
         assert_eq!(entries(dir.path()), Vec::<String>::new(), "nothing is kept");
+    }
+
+    #[test]
+    fn a_publisher_failing_or_out_of_reach_may_be_asked_again() {
+        let server = Server::routes(vec![("/busy", Route::Status(503))]);
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("a.bin");
+        let url = server.url("/busy");
+        let why = cut(fetch(&pin_of(&url, b"anything"), &to, None));
+        assert!(why.short.contains("503"), "{}", why.short);
+        let why = cut(fetch(
+            &pin_of("http://127.0.0.1:9/a.bin", b"anything"),
+            &to,
+            None,
+        ));
+        assert_eq!(why.short, "配布元につながりません");
+        assert!(why.full.contains("127.0.0.1:9"), "{}", why.full);
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_written_fails_for_good() {
+        let body = body();
+        let server = Server::start(vec![("/a.bin", body.clone())]);
+        let url = server.url("/a.bin");
+        let dir = tempfile::tempdir().unwrap();
+        // its folder is a file
+        let to = dir.path().join("not a folder").join("a.bin");
+        std::fs::write(dir.path().join("not a folder"), b"").unwrap();
+        let why = failed(fetch(&pin_of(&url, &body), &to, None));
+        assert_eq!(why.short, "書き込めませんでした");
+        assert!(why.full.contains("a.bin.part"), "{}", why.full);
     }
 
     #[test]
@@ -631,11 +784,10 @@ mod tests {
         let pin = pin_of(&url, &body);
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("a.bin");
-        let result =
-            Fetcher::new()
-                .unwrap()
-                .fetch(&pin, &to, &AtomicBool::new(true), &mut |_, _| {});
-        assert_eq!(result, Err(Halt::Stopped));
+        let result = Fetcher::new()
+            .unwrap()
+            .fetch(&pin, &to, &AtomicBool::new(true), &mut |_| {});
+        assert_eq!(result, Err(Miss::Stopped));
         assert!(!to.exists());
     }
 
@@ -659,19 +811,23 @@ mod tests {
         let path = dir.path().join("a.bin");
         let pin = pin_of("https://example.com/a.bin", &body);
         let stop = AtomicBool::new(false);
-        assert_eq!(checks(&path, &pin, &stop), Ok(false), "no file");
+        let mut read = Vec::new();
+        let mut checks =
+            |stop: &AtomicBool| checks(&path, &pin, stop, &mut |done, of| read.push((done, of)));
+        assert_eq!(checks(&stop), Ok(false), "no file");
         std::fs::write(&path, &body).unwrap();
-        assert_eq!(checks(&path, &pin, &stop), Ok(true));
+        assert_eq!(checks(&stop), Ok(true));
         let mut other = body.clone();
         other[10] ^= 1;
         std::fs::write(&path, &other).unwrap();
-        assert_eq!(checks(&path, &pin, &stop), Ok(false), "another content");
+        assert_eq!(checks(&stop), Ok(false), "another content");
         std::fs::write(&path, &body[1..]).unwrap();
-        assert_eq!(checks(&path, &pin, &stop), Ok(false), "another size");
+        assert_eq!(checks(&stop), Ok(false), "another size");
         std::fs::write(&path, &body).unwrap();
-        assert_eq!(
-            checks(&path, &pin, &AtomicBool::new(true)),
-            Err(Halt::Stopped)
+        assert_eq!(checks(&AtomicBool::new(true)), Err(Halt::Stopped));
+        assert!(
+            read.contains(&(pin.size, pin.size)),
+            "how far it is read is told: {read:?}"
         );
     }
 }

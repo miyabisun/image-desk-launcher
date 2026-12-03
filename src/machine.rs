@@ -126,7 +126,9 @@ impl Machine for Real {
         let flag = Arc::clone(&stop);
         std::thread::spawn(move || {
             let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                download::download(&job, &flag, &mut |event| tell(event))
+                download::download(&job, &flag, &mut |event| tell(event), &mut |wait| {
+                    pause(wait, &flag)
+                })
             }))
             .unwrap_or_else(|_| Outcome::Failed(INTERNAL.to_owned()));
             tell(download::Event::Ended(outcome));
@@ -145,6 +147,18 @@ impl Machine for Real {
             done(read);
         });
     }
+}
+
+/// Waits `wait` unless `stop` is set meanwhile: whether it ran its course.
+fn pause(wait: std::time::Duration, stop: &AtomicBool) -> bool {
+    let until = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < until {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    !stop.load(Ordering::Relaxed)
 }
 
 /// What a thread that panicked tells; the panic itself is in the launcher's log.

@@ -36,6 +36,9 @@ actions!(
     ]
 );
 
+/// The width of the cursor.
+const CURSOR: Pixels = px(2.);
+
 /// A one-line text field.
 pub struct TextInput {
     focus_handle: FocusHandle,
@@ -550,14 +553,19 @@ impl Element for TextElement {
             .text_system()
             .shape_line(display_text, font_size, &runs, None);
 
-        let cursor_pos = line.x_for_index(cursor);
+        // over an empty field the cursor stands just before the placeholder, which stays legible
+        let cursor_pos = if input.content.is_empty() {
+            -CURSOR - px(1.)
+        } else {
+            line.x_for_index(cursor)
+        };
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
                         point(bounds.left() + cursor_pos, bounds.top()),
-                        size(px(2.), bounds.bottom() - bounds.top()),
+                        size(CURSOR, bounds.bottom() - bounds.top()),
                     ),
                     theme.accent,
                 )),

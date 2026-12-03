@@ -25,7 +25,7 @@ use super::{
     unpack::unpack,
 };
 use crate::{
-    fetch::{Fetcher, checks},
+    fetch::{Fetcher, Progress, checks},
     machine::{Halt, Outcome},
 };
 
@@ -91,12 +91,16 @@ pub fn install(
                         .and_then(|()| {
                             let pin = archive.pin();
                             // an archive fetched whole before is not fetched again
-                            if checks(&file, &pin, stop)? {
+                            if checks(&file, &pin, stop, &mut |_, _| {})? {
                                 return Ok(());
                             }
-                            fetcher.fetch(&pin, &file, stop, &mut |done, total| {
-                                tell(Event::Fetched { done, total });
-                            })
+                            fetcher
+                                .fetch(&pin, &file, stop, &mut |progress| {
+                                    if let Progress::Fetched { done, of } = progress {
+                                        tell(Event::Fetched { done, total: of });
+                                    }
+                                })
+                                .map_err(Halt::from)
                         })
                         .and_then(|()| {
                             unpack(&file, archive.kind, *pick, into).map_err(Halt::Failed)

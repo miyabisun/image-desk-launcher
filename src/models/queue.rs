@@ -6,13 +6,13 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use image_desk_catalog::Role;
 
 use super::{
-    download::{Event, Job},
+    download::{Event, Job, TRIES},
     plan::{Standing, Want},
 };
 use crate::machine::Outcome;
@@ -24,8 +24,10 @@ struct Going {
     wants: Vec<Want>,
     /// The index of the file coming.
     file: usize,
-    /// Whether what there is of the file is being read to check it.
-    checking: bool,
+    /// How much of what there is of the file has been read to check it, of how much.
+    checking: Option<(u64, u64)>,
+    /// When the file is asked again after the line was cut, and the how manyth time in a row.
+    retry: Option<(Instant, u32)>,
     /// The bytes of the file there.
     done: u64,
     /// When the bytes began to come, with how many there were then.
@@ -49,7 +51,14 @@ pub enum Asked {
 pub struct Queue {
     going: Option<Going>,
     waiting: VecDeque<String>,
-    trouble: BTreeMap<String, String>,
+    trouble: BTreeMap<String, Trouble>,
+}
+
+/// Why the last fetch of a model failed or could not begin, and whether the log has it in full.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trouble {
+    pub text: String,
+    pub logged: bool,
 }
 
 impl Queue {
@@ -74,7 +83,8 @@ impl Queue {
             id: job.id.clone(),
             wants: job.wants.clone(),
             file: 0,
-            checking: false,
+            checking: None,
+            retry: None,
             done: 0,
             since: None,
             stopping: false,
@@ -102,16 +112,25 @@ impl Queue {
         match event {
             Event::File(index) => {
                 going.file = *index;
-                (going.checking, going.done, going.since) = (false, 0, None);
+                (going.checking, going.retry) = (None, None);
+                (going.done, going.since) = (0, None);
             }
-            Event::Checking => going.checking = true,
+            Event::Checking { done, of } => {
+                (going.checking, going.retry) = (Some((*done, *of)), None);
+            }
             Event::Fetched(done) => {
-                going.checking = false;
+                (going.checking, going.retry) = (None, None);
                 going.done = *done;
                 going.since.get_or_insert((now, *done));
             }
+            Event::Waiting { seconds, attempt } => {
+                going.checking = None;
+                going.retry = Some((now + Duration::from_secs(*seconds), *attempt));
+                // how fast counts again from when it comes on
+                going.since = None;
+            }
             Event::Placed => {
-                going.checking = false;
+                (going.checking, going.retry) = (None, None);
                 going.done = going.wants.get(going.file).map_or(0, |want| want.size);
             }
             Event::Ended(_) => {}
@@ -121,21 +140,32 @@ impl Queue {
     /// The fetch going on ended as `outcome`: the model whose turn it is now, if one waits.
     pub fn ended(&mut self, outcome: &Outcome) -> Option<String> {
         if let (Some(going), Outcome::Failed(why)) = (self.going.take(), outcome) {
-            self.trouble
-                .insert(going.id, format!("取得できませんでした: {why}"));
+            self.trouble.insert(
+                going.id,
+                Trouble {
+                    text: why.clone(),
+                    logged: true,
+                },
+            );
         }
         self.waiting.pop_front()
     }
 
     /// The model of `id` could not be asked for, with why.
     pub fn refuse(&mut self, id: &str, why: String) {
-        self.trouble.insert(id.to_owned(), why);
+        self.trouble.insert(
+            id.to_owned(),
+            Trouble {
+                text: why,
+                logged: false,
+            },
+        );
     }
 
     /// Why the last fetch of the model of `id` failed or could not begin.
     #[must_use]
-    pub fn trouble(&self, id: &str) -> Option<&str> {
-        self.trouble.get(id).map(String::as_str)
+    pub fn trouble(&self, id: &str) -> Option<&Trouble> {
+        self.trouble.get(id)
     }
 
     /// The ids of the models being fetched or waiting to be.
@@ -175,7 +205,7 @@ impl Queue {
     pub fn state(&self, id: &str, standing: Standing) -> &'static str {
         match self.going(id) {
             Some(going) if going.stopping => "停止しています",
-            Some(going) if going.checking => "照合中",
+            Some(going) if going.checking.is_some() => "照合中",
             Some(_) => "取得中",
             None if self.waiting.iter().any(|waiting| waiting == id) => "取得待ち",
             None => match standing {
@@ -201,11 +231,21 @@ impl Queue {
             let Some(want) = going.wants.get(going.file) else {
                 return String::new();
             };
-            let file = format!("{}/{count} {}", going.file + 1, role_name(want.role));
-            if going.checking {
-                return format!("{file}を照合しています");
+            if let Some((at, attempt)) = going.retry {
+                // to the next whole second, as a countdown goes
+                let left = at.saturating_duration_since(now).as_millis().div_ceil(1000);
+                return format!(
+                    "回線が切れました。{left} 秒後に続きから取得します（{attempt}/{TRIES}）"
+                );
             }
-            let mut detail = format!("{file}（{}）", amounts(going.done, want.size));
+            let file = format!("{}/{count} {}", going.file + 1, role_name(want.role));
+            if let Some((done, of)) = going.checking {
+                return format!(
+                    "{file}を照合しています（{}）",
+                    amounts_as(done, of, want.size)
+                );
+            }
+            let mut detail = format!("{file}（{}）", amounts_as(going.done, want.size, want.size));
             if let Some(speed) = going.since.and_then(|(since, from)| {
                 per_second(going.done - from, now.saturating_duration_since(since))
             }) {
@@ -229,10 +269,14 @@ impl Queue {
     }
 
     /// How much of the model of `id` is there while it is fetched, from 0 to 1: the files of it
-    /// done, and what has come of the one coming.
+    /// done, and what has come of the one coming; or how much of what was there of the file has
+    /// been read to check it.
     #[must_use]
     pub fn progress(&self, id: &str) -> Option<f32> {
         let going = self.going(id)?;
+        if let Some((done, of)) = going.checking {
+            return Some(share(done, of));
+        }
         let all: u64 = going.wants.iter().map(|want| want.size).sum();
         let before: u64 = going
             .wants
@@ -293,9 +337,9 @@ pub fn amount(bytes: u64) -> String {
     }
 }
 
-/// `done` of `of` bytes, both in the unit `amount` tells `of` in.
-fn amounts(done: u64, of: u64) -> String {
-    if of >= GIGABYTES {
+/// `done` of `of` bytes, both in the unit `amount` tells `like` in.
+fn amounts_as(done: u64, of: u64, like: u64) -> String {
+    if like >= GIGABYTES {
         format!("{} / {} GB", gigabytes(done), gigabytes(of))
     } else {
         format!("{} / {} MB", megabytes(done), megabytes(of))
@@ -353,6 +397,7 @@ mod tests {
         Job {
             id: id.to_owned(),
             models: PathBuf::from("/desk/models"),
+            log: PathBuf::from("/desk/logs/models.log"),
             wants: vec![
                 want(
                     "diffusion_models/sample.safetensors",
@@ -482,11 +527,23 @@ mod tests {
 
         queue.apply(&Event::Placed, began);
         queue.apply(&Event::File(1), began);
-        queue.apply(&Event::Checking, began);
+        queue.apply(
+            &Event::Checking {
+                done: 300_000_000,
+                of: 400_000_000,
+            },
+            began,
+        );
         assert_eq!(queue.state("a", Standing::Partly), "照合中");
         assert_eq!(
             queue.detail("a", Standing::Partly, TOTAL, 0, began),
-            "2/4 Text Encoderを照合しています"
+            "2/4 Text Encoderを照合しています（0.30 / 0.40 GB）",
+            "in the unit of the file"
+        );
+        let progress = queue.progress("a").unwrap();
+        assert!(
+            (progress - 0.75).abs() < 1e-6,
+            "how much of the part is read: {progress}"
         );
         queue.apply(&Event::Fetched(500_000_000), began + Duration::from_secs(9));
         assert_eq!(queue.state("a", Standing::Partly), "取得中");
@@ -530,19 +587,86 @@ mod tests {
         let mut queue = going("a");
         queue.ask("b");
         assert_eq!(
-            queue.ended(&Outcome::Failed("sample.safetensors: HTTP 401".to_owned())),
+            queue.ended(&Outcome::Failed(
+                "本体: 配布元が認証を求めています（HTTP 401）".to_owned()
+            )),
             Some("b".to_owned()),
             "the next goes on"
         );
         assert_eq!(
             queue.trouble("a"),
-            Some("取得できませんでした: sample.safetensors: HTTP 401")
+            Some(&Trouble {
+                text: "本体: 配布元が認証を求めています（HTTP 401）".to_owned(),
+                logged: true
+            }),
+            "in full in the log"
         );
         queue.refuse("c", "空き容量が足りません".to_owned());
-        assert_eq!(queue.trouble("c"), Some("空き容量が足りません"));
+        assert_eq!(
+            queue.trouble("c"),
+            Some(&Trouble {
+                text: "空き容量が足りません".to_owned(),
+                logged: false
+            })
+        );
         queue.begin(&job("b"));
         assert_eq!(queue.ask("a"), Asked::Later);
         assert_eq!(queue.trouble("a"), None);
+    }
+
+    #[test]
+    fn a_file_cut_off_says_when_it_is_asked_again_and_how_many_times_in_a_row() {
+        let mut queue = going("a");
+        let cut = Instant::now();
+        queue.apply(&Event::File(0), cut);
+        queue.apply(&Event::Fetched(1_000_000_000), cut);
+        queue.apply(
+            &Event::Waiting {
+                seconds: 4,
+                attempt: 2,
+            },
+            cut,
+        );
+        assert_eq!(queue.state("a", Standing::Partly), "取得中");
+        assert_eq!(
+            queue.detail(
+                "a",
+                Standing::Partly,
+                TOTAL,
+                0,
+                cut + Duration::from_millis(1200)
+            ),
+            "回線が切れました。3 秒後に続きから取得します（2/5）"
+        );
+        assert_eq!(
+            queue.detail(
+                "a",
+                Standing::Partly,
+                TOTAL,
+                0,
+                cut + Duration::from_secs(9)
+            ),
+            "回線が切れました。0 秒後に続きから取得します（2/5）",
+            "late, as the window is drawn"
+        );
+        assert_eq!(buttons(&queue, "a", Standing::Partly), (false, true, false));
+        // it comes on again: how fast counts from now
+        let back = cut + Duration::from_secs(4);
+        queue.apply(&Event::Fetched(1_100_000_000), back);
+        queue.apply(
+            &Event::Fetched(1_200_000_000),
+            back + Duration::from_secs(2),
+        );
+        assert_eq!(
+            queue.detail(
+                "a",
+                Standing::Partly,
+                TOTAL,
+                0,
+                back + Duration::from_secs(2)
+            ),
+            "1/4 本体（1.20 / 4.18 GB）・50.0 MB/秒"
+        );
     }
 
     #[test]
@@ -556,10 +680,19 @@ mod tests {
 
     #[test]
     fn what_has_come_is_told_in_the_unit_of_the_whole() {
-        assert_eq!(amounts(0, 4_182_230_656), "0.00 / 4.18 GB");
-        assert_eq!(amounts(45_000_000, 4_182_230_656), "0.05 / 4.18 GB");
-        assert_eq!(amounts(4_182_230_656, 4_182_230_656), "4.18 / 4.18 GB");
-        assert_eq!(amounts(12_300_000, 45_274_004), "12.3 / 45.3 MB");
+        let file = 4_182_230_656;
+        assert_eq!(amounts_as(0, file, file), "0.00 / 4.18 GB");
+        assert_eq!(amounts_as(45_000_000, file, file), "0.05 / 4.18 GB");
+        assert_eq!(amounts_as(file, file, file), "4.18 / 4.18 GB");
+        assert_eq!(
+            amounts_as(12_300_000, 45_274_004, 45_274_004),
+            "12.3 / 45.3 MB"
+        );
+        assert_eq!(
+            amounts_as(300_000_000, 400_000_000, file),
+            "0.30 / 0.40 GB",
+            "a part of a big file"
+        );
     }
 
     #[test]

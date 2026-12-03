@@ -215,13 +215,13 @@ pub fn unask(models: &Path, id: &str) -> Result<(), String> {
 }
 
 /// Removes the files of `paths` (each in its place, its part and its mark) and that the user
-/// asked for the model of `id`; a folder of a role left empty inside stays, its empty folders
+/// asked for the models of `ids`; a folder of a role left empty inside stays, its empty folders
 /// go.
 ///
 /// # Errors
 ///
 /// Tells what could not be removed, with its path.
-pub fn remove(models: &Path, paths: &[&str], id: &str) -> Result<(), String> {
+pub fn remove(models: &Path, paths: &[&str], ids: &[&str]) -> Result<(), String> {
     let mut failed = Vec::new();
     for path in paths {
         let place = place(models, path);
@@ -235,9 +235,7 @@ pub fn remove(models: &Path, paths: &[&str], id: &str) -> Result<(), String> {
         }
         prune(models, path);
     }
-    if let Err(why) = unask(models, id) {
-        failed.push(why);
-    }
+    failed.extend(ids.iter().filter_map(|id| unask(models, id).err()));
     if failed.is_empty() {
         Ok(())
     } else {
@@ -449,7 +447,7 @@ models:
                 "diffusion_models/sample.safetensors",
                 "loras/Sample/style.safetensors",
             ],
-            "sample",
+            &["sample"],
         )
         .unwrap();
         assert_eq!(Shelf::look(models, &catalog), {
@@ -469,7 +467,12 @@ models:
             "its mark goes"
         );
         // nothing left to remove is no failure
-        remove(models, &["diffusion_models/sample.safetensors"], "sample").unwrap();
+        remove(
+            models,
+            &["diffusion_models/sample.safetensors"],
+            &["sample"],
+        )
+        .unwrap();
     }
 
     #[cfg(unix)]
@@ -484,7 +487,11 @@ models:
         std::fs::write(&model, b"model").unwrap();
         let folder = model.parent().unwrap();
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let removed = remove(models, &["diffusion_models/sample.safetensors"], "sample");
+        let removed = remove(
+            models,
+            &["diffusion_models/sample.safetensors"],
+            &["sample"],
+        );
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         let why = removed.unwrap_err();
         assert!(why.contains(&model.display().to_string()), "{why}");

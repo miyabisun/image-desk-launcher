@@ -1,9 +1,10 @@
 //! The catalogs the window offers models of: the one built in, and those the settings add, each
-//! named by an address on the web or a file (`image_desk_catalog::Source`). One that cannot be
-//! read, is not a catalog or clashes with one before it is left out, with why, and the others
-//! are offered all the same.
+//! named by an address on the web or a file (`image_desk_catalog::Source`). Of one on the web, a
+//! copy of the text read last is kept beside the settings, and shown while it is read anew or
+//! when it cannot be. One that cannot be read (with no copy), is not a catalog or clashes with
+//! one before it is left out, with why, and the others are offered all the same.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use image_desk_catalog::{BUILT_IN, Catalog, Source};
 
@@ -17,42 +18,98 @@ pub enum Read {
     Failed(String),
 }
 
+/// An added catalog: what became of reading it, and the copy kept of the text read last from
+/// the web.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub read: Read,
+    pub copy: Option<String>,
+}
+
 /// How an added catalog stands among the others.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Joined {
     Reading,
-    /// It added so many models.
-    Added(usize),
+    /// It added the models of these ids.
+    Added(Vec<String>),
+    /// Its copy added the models of these ids: it is being read anew (no why), or it could not
+    /// be, with why.
+    Copied {
+        ids: Vec<String>,
+        why: Option<String>,
+    },
     /// It was left out, with why.
     Left(String),
 }
 
-/// The built-in catalog with those `read` joined after it in their order, and how each went.
+impl Joined {
+    /// The ids of the models it added.
+    #[must_use]
+    pub fn ids(&self) -> &[String] {
+        match self {
+            Self::Added(ids) | Self::Copied { ids, .. } => ids,
+            Self::Reading | Self::Left(_) => &[],
+        }
+    }
+}
+
+/// The built-in catalog with those `listed` joined after it in their order, and how each went.
 ///
 /// # Panics
 ///
 /// When the built-in catalog is no catalog, which its tests rule out.
 #[must_use]
-pub fn join(read: &[Read]) -> (Catalog, Vec<Joined>) {
+pub fn join(listed: &[Listed]) -> (Catalog, Vec<Joined>) {
     let mut catalog = image_desk_catalog::parse(BUILT_IN).expect("the built-in catalog is one");
-    let joined = read
+    let joined = listed
         .iter()
-        .map(|read| match read {
-            Read::Reading => Joined::Reading,
-            Read::Failed(why) => Joined::Left(format!("読み込めませんでした: {why}")),
-            Read::Text(text) => match image_desk_catalog::parse(text) {
-                Err(why) => Joined::Left(format!("カタログの形式に合いません: {why}")),
-                Ok(more) => {
-                    let count = more.models.len();
-                    match catalog.merge(more) {
-                        Ok(()) => Joined::Added(count),
-                        Err(why) => Joined::Left(format!("ほかのカタログとぶつかります: {why}")),
-                    }
-                }
-            },
+        .map(|listed| {
+            // what is read now, or why it is not; and failing that the copy, if there is one
+            let now = match &listed.read {
+                Read::Reading => Err(None),
+                Read::Failed(why) => Err(Some(format!("読み込めませんでした: {why}"))),
+                Read::Text(text) => image_desk_catalog::parse(text)
+                    .map_err(|why| Some(format!("カタログの形式に合いません: {why}"))),
+            };
+            let (more, copied) = match now {
+                Ok(more) => (more, None),
+                Err(why) => match listed
+                    .copy
+                    .as_deref()
+                    .and_then(|copy| image_desk_catalog::parse(copy).ok())
+                {
+                    Some(more) => (more, Some(why)),
+                    None => return why.map_or(Joined::Reading, Joined::Left),
+                },
+            };
+            let ids = more.models.iter().map(|model| model.id.clone()).collect();
+            match (catalog.merge(more), copied) {
+                (Err(why), _) => Joined::Left(format!("ほかのカタログとぶつかります: {why}")),
+                (Ok(()), None) => Joined::Added(ids),
+                (Ok(()), Some(why)) => Joined::Copied { ids, why },
+            }
         })
         .collect();
     (catalog, joined)
+}
+
+/// Whether `text` read from the web is a catalog to keep a copy of.
+#[must_use]
+pub fn keeps(text: &str) -> bool {
+    image_desk_catalog::parse(text).is_ok()
+}
+
+/// The file the copy of the catalog at the address `url` is kept in, in the folder of the
+/// settings `folder`.
+#[must_use]
+pub fn copy_of(folder: &Path, url: &str) -> PathBuf {
+    use sha2::{Digest as _, Sha256};
+
+    // named by the address, which may hold anything a file name cannot
+    let name = crate::fetch::hex(&Sha256::digest(url.as_bytes()));
+    folder
+        .join("catalogs")
+        .join(format!("{}.yaml", &name[..16]))
 }
 
 /// The entry `text` names, as the user typed or pasted it: an address on the web, or the
@@ -128,19 +185,34 @@ mod tests {
         image_desk_catalog::parse(BUILT_IN).unwrap()
     }
 
+    fn read(text: String) -> Listed {
+        Listed {
+            read: Read::Text(text),
+            copy: None,
+        }
+    }
+
+    fn owned(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
     #[test]
     fn the_added_catalogs_follow_the_built_in_one_in_their_order() {
-        let (catalog, joined) = join(&[
-            Read::Text(extra(&["two-a", "two-b"])),
-            Read::Text(extra(&["one"])),
-        ]);
+        let (catalog, joined) = join(&[read(extra(&["two-a", "two-b"])), read(extra(&["one"]))]);
         let mut expected = ids(&built_in())
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
         expected.extend(["two-a", "two-b", "one"].map(str::to_owned));
         assert_eq!(ids(&catalog), expected);
-        assert_eq!(joined, [Joined::Added(2), Joined::Added(1)]);
+        assert_eq!(
+            joined,
+            [
+                Joined::Added(owned(&["two-a", "two-b"])),
+                Joined::Added(owned(&["one"]))
+            ]
+        );
+        assert_eq!(joined[0].ids(), ["two-a", "two-b"]);
         assert_eq!(join(&[]), (built_in(), Vec::new()), "the built-in alone");
     }
 
@@ -148,11 +220,17 @@ mod tests {
     fn a_catalog_that_cannot_be_read_or_used_is_left_out_with_why_and_the_others_stay() {
         let built_in = built_in();
         let (catalog, joined) = join(&[
-            Read::Failed("HTTP 404".to_owned()),
-            Read::Text("models: [".to_owned()),
-            Read::Text(extra(&[&built_in.models[0].id])),
-            Read::Reading,
-            Read::Text(extra(&["kept"])),
+            Listed {
+                read: Read::Failed("HTTP 404".to_owned()),
+                copy: None,
+            },
+            read("models: [".to_owned()),
+            read(extra(&[&built_in.models[0].id])),
+            Listed {
+                read: Read::Reading,
+                copy: None,
+            },
+            read(extra(&["kept"])),
         ]);
         assert_eq!(ids(&catalog).last(), Some(&"kept"));
         assert_eq!(catalog.models.len(), built_in.models.len() + 1);
@@ -162,6 +240,7 @@ mod tests {
                 Joined::Left(why) => why.as_str(),
                 Joined::Reading => "reading",
                 Joined::Added(_) => "added",
+                Joined::Copied { .. } => "copied",
             })
             .collect();
         assert!(
@@ -181,6 +260,67 @@ mod tests {
         );
         assert!(whys[2].contains(&built_in.models[0].id), "{}", whys[2]);
         assert_eq!(whys[3..], ["reading", "added"]);
+        assert!(joined[0].ids().is_empty() && joined[3].ids().is_empty());
+    }
+
+    #[test]
+    fn a_catalog_of_the_web_not_read_now_is_shown_from_its_copy_with_why() {
+        let copy = Some(extra(&["copied"]));
+        for (read, why) in [
+            (Read::Reading, None),
+            (
+                Read::Failed("HTTP 503".to_owned()),
+                Some("読み込めませんでした: HTTP 503".to_owned()),
+            ),
+        ] {
+            let (catalog, joined) = join(&[Listed {
+                read,
+                copy: copy.clone(),
+            }]);
+            assert_eq!(ids(&catalog).last(), Some(&"copied"));
+            assert_eq!(
+                joined,
+                [Joined::Copied {
+                    ids: owned(&["copied"]),
+                    why
+                }]
+            );
+        }
+        // what came now is no catalog: the copy is shown, and why
+        let (catalog, joined) = join(&[Listed {
+            read: Read::Text("models: [".to_owned()),
+            copy: copy.clone(),
+        }]);
+        assert_eq!(ids(&catalog).last(), Some(&"copied"));
+        assert!(
+            matches!(&joined[0], Joined::Copied { why: Some(why), .. } if why.starts_with("カタログの形式に合いません: ")),
+            "{joined:?}"
+        );
+        // what came now is shown, not the copy
+        let (catalog, joined) = join(&[Listed {
+            read: Read::Text(extra(&["anew"])),
+            copy,
+        }]);
+        assert_eq!(ids(&catalog).last(), Some(&"anew"));
+        assert_eq!(joined, [Joined::Added(owned(&["anew"]))]);
+    }
+
+    #[test]
+    fn a_copy_is_kept_of_a_catalog_alone_and_each_address_has_its_own() {
+        assert!(keeps(&extra(&["kept"])));
+        assert!(!keeps("models: ["));
+        assert!(!keeps("<html>not found</html>"));
+        let folder = Path::new("/home/someone/.config/image-desk");
+        let one = copy_of(folder, "https://example.com/models.yaml");
+        let other = copy_of(folder, "https://example.com/more.yaml");
+        assert_ne!(one, other);
+        assert_eq!(one, copy_of(folder, "https://example.com/models.yaml"));
+        assert!(
+            one.starts_with(folder.join("catalogs")),
+            "{}",
+            one.display()
+        );
+        assert_eq!(one.extension().unwrap(), "yaml");
     }
 
     #[test]

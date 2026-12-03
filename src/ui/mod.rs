@@ -41,7 +41,7 @@ use crate::{
     folder,
     machine::{Machine, Stop, Tell},
     models::{
-        catalogs::{Joined, Read},
+        catalogs::{Joined, Listed},
         queue::Queue,
         shelf::Shelf,
     },
@@ -133,7 +133,9 @@ pub struct Launcher {
     /// Whether the folder picker is open.
     choosing: bool,
     /// The catalogs the settings add, each with what became of reading it.
-    added: Vec<(String, Read)>,
+    added: Vec<(String, Listed)>,
+    /// An added catalog the user is asked about before it is taken out.
+    dropping: Option<models::Dropping>,
     /// The built-in catalog with the added ones joined, and how each of those went.
     catalog: Catalog,
     joined: Vec<Joined>,
@@ -220,6 +222,7 @@ impl Launcher {
             folder_trouble: None,
             choosing: false,
             added: Vec::new(),
+            dropping: None,
             catalog: Catalog::default(),
             joined: Vec::new(),
             shelf: Shelf::default(),
@@ -253,6 +256,7 @@ impl Launcher {
         self.log_file = install::last_log(&self.layout());
         self.confirming = None;
         self.removing = None;
+        self.dropping = None;
         self.look_at_models();
     }
 

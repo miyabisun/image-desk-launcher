@@ -20,6 +20,9 @@ pub enum Route {
     Whole(Vec<u8>),
     /// The whole body is announced, and the connection closed after so many bytes of it.
     Cut(Vec<u8>, usize),
+    /// The body, or the range of it asked for, announced whole and cut off after so many bytes
+    /// of it: each request gets that much further.
+    Trickle(Vec<u8>, usize),
     /// A redirect to another path of the server.
     Moved(String),
     /// A refusal of this status.
@@ -166,6 +169,21 @@ fn answer(stream: TcpStream, routes: &Mutex<HashMap<String, Route>>, asked: &Mut
         },
         Some(Route::Whole(body)) => (status(200, body.len()), body),
         Some(Route::Cut(body, after)) => (status(200, body.len()), &body[..*after]),
+        Some(Route::Trickle(body, step)) => {
+            let from = from.unwrap_or(0).min(body.len());
+            let to = (from + step).min(body.len());
+            let head = if from == 0 {
+                status(200, body.len())
+            } else {
+                format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len() - 1,
+                    body.len(),
+                    body.len() - from
+                )
+            };
+            (head, &body[from..to])
+        }
     };
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body);
@@ -178,6 +196,7 @@ fn status(code: u16, length: usize) -> String {
         403 => "Forbidden",
         404 => "Not Found",
         416 => "Range Not Satisfiable",
+        503 => "Service Unavailable",
         _ => "Status",
     };
     format!("HTTP/1.1 {code} {reason}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")

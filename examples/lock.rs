@@ -115,13 +115,8 @@ fn lock() -> Result<(), String> {
 fn fetched(archive: &Archive, work: &Path, name: &str) -> Result<(), String> {
     let file = work.join(archive.file_name());
     Fetcher::new()?
-        .fetch(
-            &archive.pin(),
-            &file,
-            &AtomicBool::new(false),
-            &mut |_, _| {},
-        )
-        .map_err(|halt| match halt {
+        .fetch(&archive.pin(), &file, &AtomicBool::new(false), &mut |_| {})
+        .map_err(|miss| match Halt::from(miss) {
             Halt::Stopped => "stopped".to_owned(),
             Halt::Failed(why) => why,
         })?;
