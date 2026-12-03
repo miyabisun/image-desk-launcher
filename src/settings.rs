@@ -1,6 +1,6 @@
 //! What the user chose in the launcher, kept for the next start in its settings file
-//! (`image_desk_paths::launcher`): the theme, the folder the desk is installed into and the port
-//! ComfyUI answers on. The launcher alone writes the file; a file that is missing means the
+//! (`image_desk_paths::launcher`): the theme, the folder the desk is installed into, the port
+//! ComfyUI answers on and the catalogs added to the built-in one. The launcher alone writes the file; a file that is missing means the
 //! defaults.
 
 use std::path::{Path, PathBuf};
@@ -40,6 +40,10 @@ pub struct Settings {
     /// The port ComfyUI answers on, on this machine alone.
     #[serde(skip_serializing_if = "is_default_port")]
     pub comfyui_port: u16,
+    /// The catalogs added to the built-in one, in their order: each an address on the web or a
+    /// file, as the server's settings name them (`image_desk_catalog::Source`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub catalogs: Vec<String>,
 }
 
 impl Default for Settings {
@@ -48,6 +52,7 @@ impl Default for Settings {
             theme: ThemeChoice::default(),
             install_folder: None,
             comfyui_port: COMFYUI_PORT,
+            catalogs: Vec::new(),
         }
     }
 }
@@ -156,6 +161,7 @@ mod tests {
             theme: ThemeChoice::Dark,
             install_folder: Some(folder),
             comfyui_port: 8190,
+            catalogs: vec!["https://example.com/models.yaml".to_owned()],
         };
         let text = serde_norway::to_string(&chosen).unwrap();
         assert_eq!(Settings::parse(&text), Ok(chosen), "{text}");
@@ -181,6 +187,21 @@ mod tests {
             !text.contains("comfyui_port"),
             "the default is not written: {text}"
         );
+    }
+
+    #[test]
+    fn the_catalogs_added_are_kept_in_their_order_and_none_are_not_written() {
+        let text = "catalogs:\n  - https://example.com/models.yaml\n  - /srv/more.yaml\n";
+        assert_eq!(
+            Settings::parse(text).map(|s| s.catalogs),
+            Ok(vec![
+                "https://example.com/models.yaml".to_owned(),
+                "/srv/more.yaml".to_owned()
+            ])
+        );
+        assert_eq!(Settings::default().catalogs, Vec::<String>::new());
+        let text = serde_norway::to_string(&Settings::default()).unwrap();
+        assert!(!text.contains("catalogs"), "{text}");
     }
 
     #[test]

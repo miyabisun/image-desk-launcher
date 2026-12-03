@@ -18,13 +18,15 @@ use std::{
 };
 
 use super::{
-    Halt,
-    fetch::Fetcher,
     lines,
-    phase::{Event, Outcome},
+    phase::Event,
     plan::{Layout, Plan, Run, Work},
     process::{Process, describe},
     unpack::unpack,
+};
+use crate::{
+    fetch::{Fetcher, checks},
+    machine::{Halt, Outcome},
 };
 
 /// The marks of the stages done in the install folder of `layout`, by their ids.
@@ -87,7 +89,12 @@ pub fn install(
                             Halt::Failed(format!("{}: {error}", layout.downloads().display()))
                         })
                         .and_then(|()| {
-                            fetcher.fetch(archive, &file, stop, &mut |done, total| {
+                            let pin = archive.pin();
+                            // an archive fetched whole before is not fetched again
+                            if checks(&file, &pin, stop)? {
+                                return Ok(());
+                            }
+                            fetcher.fetch(&pin, &file, stop, &mut |done, total| {
                                 tell(Event::Fetched { done, total });
                             })
                         })
@@ -281,9 +288,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::comfyui::{
-        pins::Kind,
-        plan::{Pick, Stage},
+    use crate::{
+        comfyui::{
+            pins::Kind,
+            plan::{Pick, Stage},
+        },
         testing::{Server, tar_gz, zip},
     };
     use image_desk_paths::System;
@@ -317,6 +326,8 @@ fi
         _dir: tempfile::TempDir,
         layout: Layout,
         plan: Plan,
+        /// The archive of ComfyUI it serves.
+        tree: Vec<u8>,
     }
 
     /// An install folder and a plan: the fake uv and a tree fetched from this machine, then uv
@@ -372,6 +383,7 @@ fi
             _dir: dir,
             layout,
             plan: Plan { stages },
+            tree,
         }
     }
 
@@ -470,6 +482,18 @@ fi
         assert_eq!(stages(&events), Vec::<usize>::new());
         assert_eq!(desk.calls().len(), 3, "nothing run again");
         assert_eq!(desk.server.asked().len(), 2, "nothing fetched again");
+    }
+
+    #[test]
+    fn an_archive_fetched_whole_before_is_not_fetched_again() {
+        let desk = desk(&STEPS);
+        // the stage of ComfyUI was cut off once its archive had come
+        std::fs::create_dir_all(desk.layout.downloads()).unwrap();
+        std::fs::write(desk.layout.downloads().join("comfyui.zip"), &desk.tree).unwrap();
+        let (outcome, _) = desk.install();
+        assert_eq!(outcome, Outcome::Done);
+        assert_eq!(desk.server.asked(), ["/uv.tar.gz"]);
+        assert!(desk.layout.comfyui().join("main.py").is_file());
     }
 
     #[test]

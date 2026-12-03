@@ -494,16 +494,6 @@ impl Plan {
     }
 }
 
-/// The lowercase hexadecimal of `bytes`.
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
-}
-
 /// A program to run: what, with what, where, with which variables added to the environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {

@@ -117,7 +117,7 @@ fn outside(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comfyui::testing::{tar_gz, zip};
+    use crate::testing::{tar_gz, zip};
 
     fn unpacked(archive: &[u8], kind: Kind, pick: Pick, into: &Path) -> Result<(), String> {
         let dir = tempfile::tempdir().unwrap();

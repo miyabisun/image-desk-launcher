@@ -1,10 +1,17 @@
-//! The launcher of image-desk: a window that installs ComfyUI and starts it, and will install the
-//! models and the server. It keeps where the desk is installed and how the window looks.
+//! The launcher of image-desk: a window that installs ComfyUI and starts it, fetches the models of
+//! the catalogs, and will install the server. It keeps where the desk is installed, the catalogs
+//! added and how the window looks.
 
 pub mod comfyui;
+pub mod disk;
+pub mod fetch;
 pub mod folder;
 pub mod logging;
+pub mod machine;
+pub mod models;
 pub mod settings;
+#[cfg(test)]
+mod testing;
 pub mod ui;
 
 /// Opens the window, with the settings kept in this user's places, logging what it does and
@@ -19,6 +26,6 @@ pub fn run() {
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION")
     );
-    ui::run(ui::Places::of_this_user(), std::rc::Rc::new(comfyui::Real));
+    ui::run(ui::Places::of_this_user(), std::rc::Rc::new(machine::Real));
     tracing::info!("the window closed");
 }

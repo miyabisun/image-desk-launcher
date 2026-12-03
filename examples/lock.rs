@@ -14,12 +14,14 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-use image_desk_launcher::comfyui::{
-    Halt,
+use image_desk_launcher::{
+    comfyui::{
+        pins::{Archive, PINS, Pins},
+        plan::Pick,
+        unpack::unpack,
+    },
     fetch::Fetcher,
-    pins::{Archive, PINS, Pins},
-    plan::Pick,
-    unpack::unpack,
+    machine::Halt,
 };
 
 fn main() -> ExitCode {
@@ -113,7 +115,12 @@ fn lock() -> Result<(), String> {
 fn fetched(archive: &Archive, work: &Path, name: &str) -> Result<(), String> {
     let file = work.join(archive.file_name());
     Fetcher::new()?
-        .fetch(archive, &file, &AtomicBool::new(false), &mut |_, _| {})
+        .fetch(
+            &archive.pin(),
+            &file,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+        )
         .map_err(|halt| match halt {
             Halt::Stopped => "stopped".to_owned(),
             Halt::Failed(why) => why,

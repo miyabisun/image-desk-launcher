@@ -7,6 +7,8 @@
 //! which is run again whenever ComfyUI, a custom node or PyTorch changes: each lock names in its
 //! first lines what it was made from, and the tests check that against the pins.
 
+use crate::fetch::Pin;
+
 /// How an archive is packed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -24,6 +26,16 @@ pub struct Archive {
 }
 
 impl Archive {
+    /// The archive as it is fetched and checked.
+    #[must_use]
+    pub fn pin(&self) -> Pin<'static> {
+        Pin {
+            url: self.url,
+            sha256: self.sha256,
+            size: self.size,
+        }
+    }
+
     /// The name the archive is kept under while it is fetched and unpacked: the last part of its
     /// URL.
     #[must_use]
@@ -189,7 +201,7 @@ impl Pins {
 #[must_use]
 pub fn sha256(text: &str) -> String {
     use sha2::{Digest as _, Sha256};
-    super::plan::hex(&Sha256::digest(text.as_bytes()))
+    crate::fetch::hex(&Sha256::digest(text.as_bytes()))
 }
 
 #[cfg(test)]

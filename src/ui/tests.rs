@@ -19,9 +19,14 @@ use image_desk_paths::System;
 use super::{Launcher, Places, bind_keys};
 use crate::{
     comfyui::{
-        Machine, Stop, Tell,
-        phase::{Event, Outcome},
+        phase::Event,
         plan::{Launch, Layout, Plan, plan},
+    },
+    machine::{Machine, Outcome, Stop, Tell},
+    models::{
+        download::{self, Job},
+        plan::wants,
+        shelf,
     },
     settings::{Settings, ThemeChoice},
 };
@@ -39,7 +44,17 @@ struct Fake {
     refuse: Option<String>,
     uninstalls: RefCell<Vec<Layout>>,
     opened: RefCell<Vec<PathBuf>>,
+    /// The models asked to be fetched, and what tells the window of the last one.
+    fetches: RefCell<Vec<Job>>,
+    fetch_tell: RefCell<Option<download::Tell>>,
+    /// The bytes free on the drive: plenty unless set.
+    free: Option<u64>,
+    /// The catalogs asked of the web, each with what answers it.
+    reads: RefCell<Vec<(String, Reply)>>,
 }
+
+/// What answers a catalog asked of the web.
+type Reply = Box<dyn FnOnce(Result<String, String>) + Send>;
 
 struct Counted {
     stops: Arc<AtomicUsize>,
@@ -93,7 +108,24 @@ impl Machine for Fake {
     fn open(&self, path: &Path, _: &gpui::App) {
         self.opened.borrow_mut().push(path.to_path_buf());
     }
+
+    fn fetch(&self, job: Job, tell: download::Tell) -> Box<dyn Stop> {
+        self.fetches.borrow_mut().push(job);
+        *self.fetch_tell.borrow_mut() = Some(tell);
+        self.counted()
+    }
+
+    fn free(&self, _: &Path) -> Result<u64, String> {
+        Ok(self.free.unwrap_or(1 << 40))
+    }
+
+    fn read(&self, url: String, done: Reply) {
+        self.reads.borrow_mut().push((url, done));
+    }
 }
+
+/// A window tall enough for every group to be on the screen.
+const TALL: f32 = 2400.;
 
 /// The places of a window in `dir`, apart from every other test's.
 fn places(dir: &Path) -> Places {
@@ -124,7 +156,7 @@ fn open_with<'a>(
         Launcher::new(places, settings, trouble, machine, window, cx)
     });
     // tall enough for every group to be on the screen
-    vcx.simulate_resize(size(px(640.), px(1000.)));
+    vcx.simulate_resize(size(px(640.), px(TALL)));
     vcx.run_until_parked();
     (launcher, vcx)
 }
@@ -285,9 +317,13 @@ fn the_keyboard_reaches_the_install_and_the_folder_picker(cx: &mut TestAppContex
     let places = places(dir.path());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    // the buttons that cannot be used now are passed over
-    keys(vcx, "tab tab enter");
-    assert!(vcx.did_prompt_for_paths(), "Tab, Tab then Enter opens it");
+    // back from the end over the three themes; the buttons that cannot be used now (既定に戻す)
+    // are passed over
+    keys(vcx, "shift-tab shift-tab shift-tab shift-tab enter");
+    assert!(
+        vcx.did_prompt_for_paths(),
+        "four Shift+Tab then Enter opens it"
+    );
     pick(vcx, None);
     assert!(fake.installs.borrow().is_empty());
 
@@ -807,7 +843,7 @@ fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
 
     // a window made tall enough has no thumb left, from the next frame on (which the test
     // platform delivers when asked)
-    vcx.simulate_resize(size(px(640.), px(1400.)));
+    vcx.simulate_resize(size(px(640.), px(TALL)));
     vcx.run_until_parked();
     vcx.update(gpui::Window::simulate_next_frame);
     vcx.run_until_parked();
@@ -819,6 +855,9 @@ fn a_page_that_fits_has_no_thumb(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
     let (_, vcx) = open(cx, &places);
+    // the thumb follows the page as it was laid out the frame before
+    vcx.update(gpui::Window::simulate_next_frame);
+    vcx.run_until_parked();
     assert!(bounds(vcx, "page-thumb").is_none());
 }
 
@@ -842,4 +881,467 @@ fn what_is_said_of_comfyui_wraps_inside_the_narrowest_window(cx: &mut TestAppCon
     click(vcx, "button-uninstall");
     let at = bounds(vcx, "confirm-uninstall").expect("drawn");
     assert!(at.right() <= px(360. - 16.), "{at:?}");
+}
+
+const TURBO: &str = "anima-turbo-v1.2";
+const AESTHETIC: &str = "anima-aesthetic-v1.1";
+
+fn built_in() -> image_desk_catalog::Catalog {
+    image_desk_catalog::parse(image_desk_catalog::BUILT_IN).unwrap()
+}
+
+/// The models folder of the default install folder of `places`.
+fn models_of(places: &Places) -> PathBuf {
+    layout_of(&places.default_folder).models()
+}
+
+/// Puts the files of the built-in model `id` into `models` as a fetch leaves them: each in its
+/// place (a few bytes stand for it), checked and marked; and keeps that it was asked for.
+fn fetched_already(models: &Path, id: &str) {
+    let catalog = built_in();
+    for want in wants(&catalog, catalog.model(id).unwrap()) {
+        let place = shelf::place(models, &want.path);
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::write(&place, want.path.as_bytes()).unwrap();
+        shelf::mark(models, &want.path, &want.sha256).unwrap();
+    }
+    shelf::ask(models, id).unwrap();
+}
+
+/// What is said of the model of `id`: how it stands, and more.
+fn said_of(vcx: &mut VisualTestContext, line: &str) -> bool {
+    shows(vcx, line)
+}
+
+/// What the fetch going on tells the window now.
+fn tell_fetch(fake: &Fake, vcx: &mut VisualTestContext, event: download::Event) {
+    let tell = fake.fetch_tell.borrow().clone().expect("a fetch was begun");
+    tell(event);
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_models_of_the_catalog_are_offered_by_family_with_their_sizes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let (_, vcx) = open(cx, &places);
+    for heading in [
+        "モデル",
+        "SDXL",
+        "Anima",
+        "Krea 2",
+        "MOSS-Image",
+        "追加カタログ",
+    ] {
+        assert!(shows(vcx, heading), "{heading}");
+    }
+    for model in built_in().models {
+        assert!(shows(vcx, &model.name), "{}", model.name);
+        assert!(bounds(vcx, &format!("button-fetch-{}", model.id)).is_some());
+    }
+    assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 5.67 GB"));
+    assert!(shows(vcx, "インストール先の空き 1099.51 GB"));
+    assert!(
+        shows(vcx, super::models::MODELS_NOTE),
+        "said while none is there"
+    );
+    // the Anima models come in the order of the catalog, under their family
+    let (family, first, second) = (
+        bounds(vcx, "text:Anima").unwrap(),
+        bounds(vcx, &format!("model-{TURBO}")).unwrap(),
+        bounds(vcx, &format!("model-{AESTHETIC}")).unwrap(),
+    );
+    assert!(family.bottom() <= first.top() && first.bottom() <= second.top());
+}
+
+#[gpui::test]
+fn a_model_is_fetched_whole_with_comfyui_not_installed_and_tells_how_far_it_has_come(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(shows(vcx, "未導入"), "ComfyUI is not installed");
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    {
+        let fetches = fake.fetches.borrow();
+        assert_eq!(fetches.len(), 1);
+        assert_eq!(fetches[0].id, TURBO);
+        assert_eq!(fetches[0].models, models_of(&places));
+        let paths: Vec<_> = fetches[0]
+            .wants
+            .iter()
+            .map(|want| want.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "diffusion_models/anima-turbo-v1.2.safetensors",
+                "text_encoders/qwen_3_06b_base.safetensors",
+                "vae/qwen_image_vae.safetensors",
+                "vae_approx/lighttaew2_1.safetensors",
+            ],
+            "the tiny autoencoder it can do without as well"
+        );
+    }
+    tell_fetch(&fake, vcx, download::Event::File(0));
+    tell_fetch(&fake, vcx, download::Event::Fetched(1_000_000_000));
+    assert!(said_of(vcx, "取得中・1/4 本体（1.00 / 4.18 GB）"));
+    assert!(bounds(vcx, &format!("progress-model-{TURBO}")).is_some());
+    assert!(
+        !shows(vcx, super::models::MODELS_NOTE),
+        "not once one is asked for"
+    );
+    // nothing else is done to it meanwhile, nor is the folder changed
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    click(vcx, &format!("button-remove-{TURBO}"));
+    click(vcx, "button-change-folder");
+    assert_eq!(fake.fetches.borrow().len(), 1);
+    assert!(bounds(vcx, "confirm-remove").is_none());
+    assert!(!vcx.did_prompt_for_paths());
+
+    fetched_already(&models_of(&places), TURBO);
+    tell_fetch(&fake, vcx, download::Event::Placed);
+    tell_fetch(&fake, vcx, download::Event::Ended(Outcome::Done));
+    assert!(said_of(vcx, "導入済み・合計 5.67 GB"));
+    assert!(bounds(vcx, &format!("progress-model-{TURBO}")).is_none());
+    // what the other Anima shares is there
+    assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 4.18 GB"));
+    click(vcx, "button-change-folder");
+    assert!(vcx.did_prompt_for_paths(), "the folder can change again");
+}
+
+#[gpui::test]
+fn models_asked_for_meanwhile_wait_their_turn(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    click(vcx, &format!("button-fetch-{AESTHETIC}"));
+    assert_eq!(fake.fetches.borrow().len(), 1, "one at a time");
+    assert!(said_of(vcx, "取得待ち・前のモデルの取得が終わると始めます"));
+    tell_fetch(&fake, vcx, download::Event::Ended(Outcome::Done));
+    let fetches = fake.fetches.borrow();
+    assert_eq!(fetches.len(), 2);
+    assert_eq!(fetches[1].id, AESTHETIC, "its turn");
+}
+
+#[gpui::test]
+fn a_fetch_stopped_goes_on_later_from_where_it_was(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    click(vcx, &format!("button-stop-{TURBO}"));
+    assert_eq!(fake.stops(), 1);
+    assert!(said_of(vcx, "停止しています・1/4 本体（0.00 / 4.18 GB）"));
+    click(vcx, &format!("button-stop-{TURBO}"));
+    assert_eq!(fake.stops(), 1, "once");
+    // what came is in the part of the model file
+    let part = crate::fetch::part(&shelf::place(
+        &models_of(&places),
+        "diffusion_models/anima-turbo-v1.2.safetensors",
+    ));
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, vec![0; 1_000_000]).unwrap();
+    tell_fetch(&fake, vcx, download::Event::Ended(Outcome::Stopped));
+    let partly = "未導入・途中まで取得しています。合計 5.67 GB・取得に要る空き 5.67 GB";
+    assert!(
+        said_of(vcx, partly),
+        "a megabyte less is no hundredth of a gigabyte"
+    );
+    assert!(shows(vcx, "続きから取得"));
+    assert!(
+        bounds(vcx, &format!("trouble-model-{TURBO}")).is_none(),
+        "no failure"
+    );
+
+    // as the window opens again
+    let mut next = TestAppContext::single();
+    let (_, again) = open(&mut next, &places);
+    assert!(said_of(again, partly));
+    assert!(shows(again, "続きから取得"));
+}
+
+#[gpui::test]
+fn a_fetch_that_failed_says_why_until_it_is_asked_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    let why = "anima-turbo-v1.2.safetensors: https://huggingface.co/x: 配布元が認証を求めています（HTTP 401）";
+    tell_fetch(
+        &fake,
+        vcx,
+        download::Event::Ended(Outcome::Failed(why.to_owned())),
+    );
+    assert!(shows(vcx, &format!("取得できませんでした: {why}")));
+    // nothing of it came: it is not asked for any more, and is fetched anew
+    assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 5.67 GB"));
+    assert_eq!(
+        crate::models::shelf::Shelf::look(&models_of(&places), &built_in()).asked,
+        std::collections::BTreeSet::new()
+    );
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    assert_eq!(fake.fetches.borrow().len(), 2);
+    assert!(bounds(vcx, &format!("trouble-model-{TURBO}")).is_none());
+}
+
+#[gpui::test]
+fn a_model_with_no_room_for_it_is_not_fetched_and_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake {
+        free: Some(5_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(shows(vcx, "インストール先の空き 5.00 GB"));
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    assert!(fake.fetches.borrow().is_empty(), "not begun");
+    assert!(shows(
+        vcx,
+        &format!(
+            "空き容量が足りません: 取得に 5.67 GB 要りますが、空きは 5.00 GB です（{}）",
+            models_of(&places).display()
+        )
+    ));
+    assert!(
+        said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 5.67 GB"),
+        "nothing changed"
+    );
+
+    // the room a model takes counts what those before it still take, what they share once
+    let fake = Rc::new(Fake {
+        free: Some(9_000_000_000),
+        ..Fake::default()
+    });
+    let mut next = TestAppContext::single();
+    let (_, vcx) = open_with(&mut next, &places, Rc::clone(&fake));
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    click(vcx, &format!("button-fetch-{AESTHETIC}"));
+    assert_eq!(fake.fetches.borrow().len(), 1);
+    assert!(shows(
+        vcx,
+        &format!(
+            "空き容量が足りません: 取得に 9.86 GB 要りますが、空きは 9.00 GB です（{}）",
+            models_of(&places).display()
+        )
+    ));
+    assert!(!said_of(
+        vcx,
+        "取得待ち・前のモデルの取得が終わると始めます"
+    ));
+}
+
+#[gpui::test]
+fn removing_a_model_tells_what_goes_and_keeps_what_another_needs(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let models = models_of(&places);
+    fetched_already(&models, TURBO);
+    fetched_already(&models, AESTHETIC);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(said_of(vcx, "導入済み・合計 5.67 GB"));
+    click(vcx, &format!("button-remove-{TURBO}"));
+    assert!(bounds(vcx, "confirm-remove").is_some());
+    assert!(shows(vcx, "Anima Turbo v1.2 を削除しますか？"));
+    let place = |path: &str| shelf::place(&models, path).display().to_string();
+    assert!(shows(
+        vcx,
+        &format!(
+            "本体: {}",
+            place("diffusion_models/anima-turbo-v1.2.safetensors")
+        )
+    ));
+    for (role, path) in [
+        ("Text Encoder", "text_encoders/qwen_3_06b_base.safetensors"),
+        ("VAE", "vae/qwen_image_vae.safetensors"),
+        ("TAESD", "vae_approx/lighttaew2_1.safetensors"),
+    ] {
+        assert!(
+            shows(
+                vcx,
+                &format!("{role}: {}（Anima Aesthetic v1.1 が使います）", place(path))
+            ),
+            "{role}"
+        );
+    }
+    click(vcx, "button-remove-cancel");
+    assert!(bounds(vcx, "confirm-remove").is_none());
+    assert!(shelf::place(&models, "diffusion_models/anima-turbo-v1.2.safetensors").exists());
+
+    click(vcx, &format!("button-remove-{TURBO}"));
+    click(vcx, "button-remove-go");
+    assert!(bounds(vcx, "confirm-remove").is_none());
+    assert!(!shelf::place(&models, "diffusion_models/anima-turbo-v1.2.safetensors").exists());
+    assert!(shelf::place(&models, "text_encoders/qwen_3_06b_base.safetensors").exists());
+    assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 4.18 GB"));
+    assert!(bounds(vcx, &format!("trouble-model-{TURBO}")).is_none());
+}
+
+/// Pastes `text` into the catalog field, as an address or a path is copied from elsewhere, and
+/// presses Enter.
+fn type_catalog(vcx: &mut VisualTestContext, text: &str) {
+    click(vcx, "catalog-field");
+    vcx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned())));
+    keys(vcx, "ctrl-v enter");
+}
+
+/// A catalog of one made-up model, `id`, of the family SDXL.
+fn extra(id: &str) -> String {
+    format!(
+        "\
+files:
+  checkpoints/{id}.safetensors:
+    url: https://example.com/{id}.safetensors
+    sha256: {}
+    size: 2000000000
+    role: model
+models:
+  - id: {id}
+    family: sdxl
+    name: Sample {id}
+    files:
+      - path: checkpoints/{id}.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 5, sampler: euler, scheduler: normal}}
+    gacha: {{cut: 0.3}}
+",
+        "0".repeat(64)
+    )
+}
+
+#[gpui::test]
+fn a_catalog_added_by_its_file_or_its_address_joins_the_list_and_is_kept(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let file = dir.path().join("extra.yaml");
+    std::fs::write(&file, extra("extra-file")).unwrap();
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    type_catalog(vcx, &format!("\"{}\"", file.display()));
+    assert!(shows(vcx, "Sample extra-file"));
+    assert!(shows(vcx, &file.display().to_string()));
+    assert!(shows(vcx, "モデル 1 件を追加しました"));
+    assert!(said_of(vcx, "未導入・合計 2.00 GB・取得に要る空き 2.00 GB"));
+
+    let url = "https://example.com/models.yaml";
+    type_catalog(vcx, url);
+    assert!(shows(vcx, "読み込み中"));
+    let (asked, reply) = fake.reads.borrow_mut().remove(0);
+    assert_eq!(asked, url);
+    reply(Ok(extra("extra-web")));
+    vcx.run_until_parked();
+    assert!(shows(vcx, "Sample extra-web"));
+    assert_eq!(
+        kept(&places).0.catalogs,
+        [file.display().to_string(), url.to_owned()]
+    );
+    // another is added alone: the one of the web is not read again meanwhile
+    let more = dir.path().join("more.yaml");
+    std::fs::write(&more, extra("extra-more")).unwrap();
+    type_catalog(vcx, &more.display().to_string());
+    assert!(shows(vcx, "Sample extra-more") && shows(vcx, "Sample extra-web"));
+    assert!(fake.reads.borrow().is_empty(), "nothing asked of the web");
+    click(vcx, "button-remove-catalog-2");
+
+    // the next start reads them again
+    let mut next = TestAppContext::single();
+    let again_fake = Rc::new(Fake::default());
+    let (_, again) = open_with(&mut next, &places, Rc::clone(&again_fake));
+    assert!(shows(again, "Sample extra-file"));
+    assert_eq!(again_fake.reads.borrow()[0].0, url);
+
+    // removed, its models go
+    click(vcx, "button-remove-catalog-0");
+    assert!(!shows(vcx, "Sample extra-file"));
+    assert!(shows(vcx, "Sample extra-web"));
+    assert_eq!(kept(&places).0.catalogs, [url.to_owned()]);
+}
+
+#[gpui::test]
+fn a_catalog_that_cannot_be_read_or_used_says_why_and_the_others_stay(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let broken = dir.path().join("broken.yaml");
+    std::fs::write(&broken, "models: [\n").unwrap();
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    type_catalog(vcx, &broken.display().to_string());
+    assert!(bounds(vcx, "trouble-catalog-0").is_some());
+    type_catalog(vcx, "https://example.com/gone.yaml");
+    let (_, reply) = fake.reads.borrow_mut().remove(0);
+    reply(Err("HTTP 404 Not Found".to_owned()));
+    vcx.run_until_parked();
+    assert!(shows(vcx, "読み込めませんでした: HTTP 404 Not Found"));
+    assert!(shows(vcx, "Anima Turbo v1.2"), "the built-in models stay");
+    assert_eq!(kept(&places).0.catalogs.len(), 2, "kept, to be read again");
+
+    // what is no catalog entry is not taken, and typing again takes the trouble away
+    click(vcx, "catalog-field");
+    vcx.simulate_input("models.yaml");
+    keys(vcx, "enter");
+    assert!(bounds(vcx, "trouble-catalog").is_some());
+    assert_eq!(kept(&places).0.catalogs.len(), 2);
+    vcx.simulate_input("x");
+    vcx.run_until_parked();
+    assert!(bounds(vcx, "trouble-catalog").is_none());
+}
+
+#[gpui::test]
+fn a_catalog_file_is_picked_with_the_system_s_picker(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let file = dir.path().join("picked.yaml");
+    std::fs::write(&file, extra("extra-picked")).unwrap();
+    let (_, vcx) = open(cx, &places);
+    click(vcx, "button-pick-catalog");
+    assert!(vcx.did_prompt_for_paths());
+    vcx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec![file.clone()])
+    });
+    vcx.run_until_parked();
+    assert!(shows(vcx, "Sample extra-picked"));
+}
+
+#[gpui::test]
+fn a_fetch_ends_with_the_launcher(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    cx.update(gpui::App::shutdown);
+    assert_eq!(fake.kills.load(Ordering::Relaxed), 1);
+}
+
+#[gpui::test]
+fn the_models_lie_inside_the_narrowest_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, &format!("button-fetch-{TURBO}"));
+    tell_fetch(&fake, vcx, download::Event::Fetched(2_000_000_000));
+    vcx.simulate_resize(size(px(360.), px(TALL)));
+    for selector in [
+        format!("model-{TURBO}"),
+        format!("button-remove-{TURBO}"),
+        format!("progress-model-{TURBO}"),
+        "catalog-field".to_owned(),
+        "button-pick-catalog".to_owned(),
+        "models-free".to_owned(),
+    ] {
+        let at = bounds(vcx, &selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+        assert!(
+            at.origin.x >= px(16.) && at.right() <= px(360. - 16.),
+            "{selector} lies inside the margins: {at:?}"
+        );
+    }
 }

@@ -5,17 +5,18 @@
 //!   cargo run -p image-desk-launcher --example screenshot -- DIR
 //!
 //! writes into DIR, at a scale of 2 (as a display of 200%): `launcher-dark.png` (Sumi, the default folder),
-//! `launcher-light.png` (Kinari, a folder chosen on another drive) and `launcher-narrow.png`
-//! (Sumi at the smallest size, with a long folder and a settings file that could not be read).
+//! `launcher-light.png` (Kinari, a folder chosen on another drive), `launcher-narrow.png`
+//! (Sumi at the smallest size, with a long folder and a settings file that could not be read)
+//! and the whole page with the models, `launcher-whole.png` (Kinari) and
+//! `launcher-whole-narrow.png` (Sumi, at the smallest width).
 
 use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
 
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 use image_desk_launcher::{
-    comfyui::{
-        Machine, Stop, Tell,
-        plan::{Launch, Layout, Plan},
-    },
+    comfyui::plan::{Launch, Layout, Plan},
+    machine::{Machine, Stop, Tell},
+    models::download::{self, Job},
     settings::{Settings, ThemeChoice},
     ui::{Launcher, Places},
 };
@@ -40,6 +41,18 @@ impl Machine for Idle {
     fn uninstall(&self, _: Layout, _: Tell) {}
 
     fn open(&self, _: &std::path::Path, _: &gpui::App) {}
+
+    fn fetch(&self, _: Job, _: download::Tell) -> Box<dyn Stop> {
+        Box::new(Idle)
+    }
+
+    fn free(&self, _: &std::path::Path) -> Result<u64, String> {
+        Ok(812_340_000_000)
+    }
+
+    fn read(&self, _: String, done: Box<dyn FnOnce(Result<String, String>) + Send>) {
+        done(Err("not in a picture".to_owned()));
+    }
 }
 
 struct Shot {
@@ -51,7 +64,7 @@ struct Shot {
     settings_trouble: Option<&'static str>,
 }
 
-const SHOTS: [Shot; 3] = [
+const SHOTS: [Shot; 5] = [
     Shot {
         file: "launcher-dark.png",
         width: 600.,
@@ -77,6 +90,22 @@ const SHOTS: [Shot; 3] = [
         settings_trouble: Some(
             r"C:\Users\you\AppData\Roaming\image-desk\launcher.yaml: did not find expected ',' or ']'",
         ),
+    },
+    Shot {
+        file: "launcher-whole.png",
+        width: 640.,
+        height: 1400.,
+        theme: ThemeChoice::Light,
+        install_folder: None,
+        settings_trouble: None,
+    },
+    Shot {
+        file: "launcher-whole-narrow.png",
+        width: 360.,
+        height: 2000.,
+        theme: ThemeChoice::Dark,
+        install_folder: None,
+        settings_trouble: None,
     },
 ];
 

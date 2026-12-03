@@ -166,7 +166,7 @@ mod tests {
     use std::{path::PathBuf, time::Instant};
 
     use super::*;
-    use crate::comfyui::{plan::Run, testing::Server};
+    use crate::{comfyui::plan::Run, testing::Server};
 
     struct Watch {
         events: Arc<Mutex<Vec<Event>>>,

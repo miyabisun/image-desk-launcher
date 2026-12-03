@@ -3,6 +3,7 @@
 //! the install and ComfyUI tell (`Event`), and says which of the window's buttons can be used.
 
 use super::plan::Installed;
+use crate::machine::Outcome;
 
 /// What the threads that install and run ComfyUI tell the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,13 +26,6 @@ pub enum Event {
     Exited(String),
     /// A line the install or ComfyUI wrote out.
     Log(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
-    Done,
-    Stopped,
-    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

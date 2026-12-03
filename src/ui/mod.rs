@@ -1,9 +1,11 @@
 //! The window: ComfyUI, installed, started and stopped with where it stands, how far its install
-//! is and what it writes out; where the desk is installed, with the folder changed through the
-//! system's folder picker or put back to the default; and the theme. Every choice is kept at
-//! once.
+//! is and what it writes out; the models of the catalogs, fetched and removed (`models`); where
+//! the desk is installed, with the folder changed through the system's folder picker or put back
+//! to the default; and the theme. Every choice is kept at once.
 
+mod models;
 mod scrollbar;
+mod text_input;
 mod theme;
 // The window's tests find what is drawn by its `debug_selector`, which GPUI records in debug
 // builds alone: built with `--release` they would find nothing, so they are not built there.
@@ -20,22 +22,29 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Context, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _,
-    PathPromptOptions, Pixels, Render, Role, ScrollHandle, SharedString,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, PathPromptOptions, Pixels, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TitlebarOptions, Window,
     WindowBounds, WindowOptions, actions, div, prelude::FluentBuilder as _, px, size,
 };
+use image_desk_catalog::Catalog;
 use image_desk_paths::System;
 
 use crate::{
     comfyui::{
-        Machine, Stop, Tell, install,
+        install,
         lines::Tail,
         phase::{Comfy, Event, Phase, elapsed},
         plan::{Installed, Layout, launch, plan},
     },
     folder,
+    machine::{Machine, Stop, Tell},
+    models::{
+        catalogs::{Joined, Read},
+        queue::Queue,
+        shelf::Shelf,
+    },
     settings::{Settings, ThemeChoice},
 };
 
@@ -123,8 +132,30 @@ pub struct Launcher {
     folder_trouble: Option<String>,
     /// Whether the folder picker is open.
     choosing: bool,
+    /// The catalogs the settings add, each with what became of reading it.
+    added: Vec<(String, Read)>,
+    /// The built-in catalog with the added ones joined, and how each of those went.
+    catalog: Catalog,
+    joined: Vec<Joined>,
+    /// What the models folder holds.
+    shelf: Shelf,
+    /// The bytes free on the drive of the models folder, or why that is not known.
+    free: Result<u64, String>,
+    /// The models being fetched or waiting to be.
+    queue: Queue,
+    /// What stops the fetch going on.
+    fetching: Option<Box<dyn Stop>>,
+    /// Counts the fetches: what an earlier one tells late is not heeded.
+    fetch_generation: u64,
+    /// A model whose removal the user is asked about.
+    removing: Option<models::Removing>,
+    /// The field a catalog to add is typed or pasted into, why the last one could not be
+    /// added, and whether the file picker is open for one.
+    catalog_field: Entity<text_input::TextInput>,
+    catalog_trouble: Option<String>,
+    picking_catalog: bool,
     focus: FocusHandle,
-    _quit: Subscription,
+    _subscriptions: [Subscription; 3],
 }
 
 impl Launcher {
@@ -144,12 +175,29 @@ impl Launcher {
         // The window takes the keyboard at once, for Tab to reach its parts.
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        // ComfyUI and the install end with the launcher.
+        // ComfyUI, the install and a fetch end with the launcher.
         let quit = cx.on_app_quit(|this, _| {
             if let Some(activity) = this.activity.take() {
                 activity.kill();
             }
+            if let Some(fetching) = this.fetching.take() {
+                fetching.kill();
+            }
             async {}
+        });
+        let theme = Theme::chosen(settings.theme, window.appearance());
+        let catalog_field = cx.new(|cx| {
+            text_input::TextInput::new("カタログの URL またはファイルのパス", "", theme, cx)
+        });
+        let submitted = cx.subscribe_in(
+            &catalog_field,
+            window,
+            |this, _, _: &text_input::Submitted, window, cx| this.add_typed_catalog(window, cx),
+        );
+        let changed = cx.subscribe(&catalog_field, |this, _, _: &text_input::Changed, cx| {
+            if this.catalog_trouble.take().is_some() {
+                cx.notify();
+            }
         });
         let mut launcher = Self {
             places,
@@ -171,9 +219,22 @@ impl Launcher {
             }),
             folder_trouble: None,
             choosing: false,
+            added: Vec::new(),
+            catalog: Catalog::default(),
+            joined: Vec::new(),
+            shelf: Shelf::default(),
+            free: Err(String::new()),
+            queue: Queue::default(),
+            fetching: None,
+            fetch_generation: 0,
+            removing: None,
+            catalog_field,
+            catalog_trouble: None,
+            picking_catalog: false,
             focus,
-            _quit: quit,
+            _subscriptions: [quit, submitted, changed],
         };
+        launcher.read_catalogs(cx);
         launcher.look_at_folder();
         launcher
     }
@@ -191,6 +252,8 @@ impl Launcher {
         self.lines.clear();
         self.log_file = install::last_log(&self.layout());
         self.confirming = None;
+        self.removing = None;
+        self.look_at_models();
     }
 
     /// How far ComfyUI is installed in the install folder.
@@ -339,8 +402,8 @@ impl Launcher {
         }
     }
 
-    /// Redraws the window each second while an install goes on, for the time its stage has
-    /// taken.
+    /// Redraws the window each second while an install or a fetch goes on, for the time its
+    /// stage has taken and how fast the files come.
     fn tick(&mut self, cx: &mut Context<Self>) {
         if self.ticking {
             return;
@@ -350,9 +413,10 @@ impl Launcher {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let going = this.update(cx, |this, cx| {
-                    let going =
+                    let installing =
                         matches!(this.comfy.phase, Phase::Installing { .. } | Phase::Stopping)
                             && this.activity.is_some();
+                    let going = installing || this.fetching.is_some();
                     this.ticking = going;
                     cx.notify();
                     going
@@ -449,8 +513,8 @@ impl Launcher {
     fn install_group(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let folder = SharedString::from(self.install_folder().display().to_string());
         // Nothing changes the folder while the picker is open, nor while ComfyUI is installed
-        // or runs in it; the default cannot be put back.
-        let can_change = !self.choosing && self.comfy.can_change_folder();
+        // or runs in it, nor while a model is fetched into it; the default cannot be put back.
+        let can_change = !self.choosing && self.comfy.can_change_folder() && self.queue.idle();
         let can_reset = can_change && self.settings.install_folder.is_some();
         let change = button(theme, "change-folder", "変更…", can_change).when(can_change, |b| {
             b.on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
@@ -719,6 +783,8 @@ impl Focusable for Launcher {
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::chosen(self.settings.theme, window.appearance());
+        self.catalog_field
+            .update(cx, |field, _| field.set_theme(theme));
         // The thumb is drawn from the page as it was laid out the frame before: once this
         // frame is laid out, the window is drawn again if the page changed with it.
         let drawn = self.page_extent();
@@ -769,6 +835,7 @@ impl Render for Launcher {
                             .map(|message| trouble(&theme, "settings", message)),
                     )
                     .child(self.comfyui_group(&theme, cx))
+                    .child(self.models_group(&theme, window, cx))
                     .child(self.install_group(&theme, cx))
                     .child(self.theme_group(&theme, cx)),
             )
@@ -781,6 +848,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
     ]);
+    text_input::bind_keys(cx);
 }
 
 /// The options the window opens with: centred on the main display at its first size.

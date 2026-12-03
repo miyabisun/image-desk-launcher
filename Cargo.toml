@@ -27,6 +27,8 @@ sha2 = "0.10.9"
 tar = "0.4.46"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+# The text field moves its cursor by what a reader takes for one character.
+unicode-segmentation = "1.13.3"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # A process and those it starts are stopped together: a process group on Unix (killpg)...
@@ -37,8 +39,9 @@ libc = "0.2.191"
 # and ends them with the launcher.
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "11.0.0", default-features = false, features = ["std", "job-object", "creation-flags", "kill-on-drop"] }
-# The message box that tells of a crash of the released launcher, which has no console.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+# The message box that tells of a crash of the released launcher, which has no console, and the
+# room left on a drive.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] }
