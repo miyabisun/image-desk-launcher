@@ -1,7 +1,8 @@
 //! What the user chose in the launcher, kept for the next start in its settings file
 //! (`image_desk_paths::launcher`): the theme, the folder the desk is installed into, the port
 //! ComfyUI answers on, the catalogs added to the built-in one, and how the server is started
-//! (its port, the restricted categories, video-desk). The launcher alone writes the file; a file that is missing means the
+//! (its port, whether other machines of the home reach it, the restricted categories,
+//! video-desk). The launcher alone writes the file; a file that is missing means the
 //! defaults.
 
 use std::path::{Path, PathBuf};
@@ -54,6 +55,12 @@ pub struct Settings {
     /// Whether the server hands finished pictures on to video-desk.
     #[serde(skip_serializing_if = "is_false")]
     pub video_desk: bool,
+    /// Where video-desk answers, for the server to hand pictures on to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_desk_url: Option<String>,
+    /// Whether the server answers the other machines of the home too, not this one alone.
+    #[serde(skip_serializing_if = "is_false")]
+    pub open_to_lan: bool,
 }
 
 /// The port the server answers on unless another is set: its own default.
@@ -93,6 +100,8 @@ impl Default for Settings {
             server_port: SERVER_PORT,
             restricted_categories: true,
             video_desk: false,
+            video_desk_url: None,
+            open_to_lan: false,
         }
     }
 }
@@ -256,6 +265,24 @@ mod tests {
         );
         let error = Settings::parse("server_port: 0\n").unwrap_err();
         assert!(error.contains("server_port"), "{error}");
+    }
+
+    #[test]
+    fn the_server_answers_on_this_machine_alone_and_hands_on_to_no_video_desk_unless_set() {
+        let settings = Settings::default();
+        assert!(!settings.open_to_lan);
+        assert_eq!(settings.video_desk_url, None);
+        let text = serde_norway::to_string(&settings).unwrap();
+        for name in ["open_to_lan", "video_desk_url"] {
+            assert!(!text.contains(name), "the default is not written: {text}");
+        }
+        let chosen =
+            Settings::parse("open_to_lan: true\nvideo_desk_url: http://192.0.2.1:5018\n").unwrap();
+        assert!(chosen.open_to_lan);
+        assert_eq!(
+            chosen.video_desk_url.as_deref(),
+            Some("http://192.0.2.1:5018")
+        );
     }
 
     #[test]

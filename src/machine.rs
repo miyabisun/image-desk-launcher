@@ -129,6 +129,9 @@ pub trait Machine {
     /// Mends the record of an update cut off, at `path`, as the launcher starts, and clears away
     /// what an update left of the files at `places`: what came of it, if there was one.
     fn mend(&self, path: &Path, places: &swap::Places) -> Option<Mended>;
+
+    /// This machine's address in the home, which the other machines reach it at, if it has one.
+    fn home_address(&self) -> Option<std::net::IpAddr>;
 }
 
 /// The machine that does it: fetching, unpacking and running uv and ComfyUI.
@@ -262,6 +265,15 @@ impl Machine for Real {
         update::relaunch(launcher)?;
         cx.quit();
         Ok(())
+    }
+
+    fn home_address(&self) -> Option<std::net::IpAddr> {
+        // the address the system sends from towards an address of the documentation's: a
+        // socket of UDP sends nothing as it is connected
+        let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+        socket.connect(("192.0.2.1", 9)).ok()?;
+        let address = socket.local_addr().ok()?.ip();
+        (!address.is_unspecified() && !address.is_loopback()).then_some(address)
     }
 
     fn mend(&self, path: &Path, places: &swap::Places) -> Option<Mended> {

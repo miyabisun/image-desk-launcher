@@ -14,8 +14,8 @@ use image_desk_catalog::{Family, Model, Source};
 
 use super::{
     Launcher,
-    theme::{BUTTON_PAD_X, BUTTON_PAD_Y, FS_BODY, FS_LABEL, FS_SM, RADIUS_SM, SP_1, SP_2, SP_3},
-    widgets::{button, group, note, progress, row, text, trouble},
+    theme::{FS_BODY, FS_SM, RADIUS_SM, SP_1, SP_2, SP_3},
+    widgets::{button, field, group, note, progress, row, text, trouble},
 };
 use crate::{
     machine::Outcome,
@@ -26,7 +26,7 @@ use crate::{
         queue::{Asked, amount, role_name},
         shelf::{self, Held, Shelf, place},
     },
-    server::settings as server,
+    server::{phase::Phase, settings as server},
 };
 
 /// What the window says the models are, while none is there.
@@ -231,8 +231,13 @@ impl Launcher {
             .collect();
         let comfyui = format!("http://127.0.0.1:{}", self.settings.comfyui_port);
         let path = &self.places.server_settings;
-        self.server_trouble = match server::write(path, &comfyui, &catalogs) {
+        let models = self.models_folder().display().to_string();
+        self.server_trouble = match server::write(path, &comfyui, &catalogs, &models) {
             Ok(written) => {
+                // a server running reads it again once started again
+                if written && matches!(self.serve.phase, Phase::Starting | Phase::Running) {
+                    self.ran.told_since_server = true;
+                }
                 if written {
                     tracing::info!(
                         "the server is told {comfyui} and {catalogs:?} in {}",
@@ -998,26 +1003,14 @@ impl Launcher {
         let can_pick = !self.picking_catalog;
         row()
             .child(
-                div()
-                    .id("catalog-field")
-                    .debug_selector(|| "catalog-field".to_owned())
-                    .flex_grow(1.)
-                    .flex_basis(px(220.))
-                    .min_w(px(0.))
-                    .px(BUTTON_PAD_X)
-                    .py(BUTTON_PAD_Y)
-                    .border_1()
-                    .border_color(if self.catalog_field.focus_handle(cx).is_focused(window) {
-                        theme.accent
-                    } else {
-                        theme.border
-                    })
-                    .rounded(RADIUS_SM)
-                    .bg(theme.surface_raised)
-                    .text_size(FS_LABEL)
-                    .line_height(gpui::relative(1.2))
-                    .overflow_hidden()
-                    .child(self.catalog_field.clone()),
+                field(
+                    theme,
+                    "catalog",
+                    self.catalog_field.focus_handle(cx).is_focused(window),
+                )
+                .flex_grow(1.)
+                .flex_basis(px(220.))
+                .child(self.catalog_field.clone()),
             )
             .child(
                 button(theme, "add-catalog", "追加", true).on_click(

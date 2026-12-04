@@ -30,6 +30,13 @@ pub const LOG_HEIGHT: Pixels = px(184.);
 pub const BUTTON_PAD_Y: Pixels = px(8.);
 pub const BUTTON_PAD_X: Pixels = px(14.);
 
+/// A switch's track.
+pub const SWITCH_WIDTH: Pixels = px(36.);
+pub const SWITCH_HEIGHT: Pixels = px(20.);
+
+/// A field of a number, such as a port: as wide as a few digits.
+pub const NUMBER_FIELD: Pixels = px(96.);
+
 /// The system's UI font, for the design's `system-ui`: Yu Gothic UI has the Japanese of the
 /// window on Windows.
 #[cfg(windows)]

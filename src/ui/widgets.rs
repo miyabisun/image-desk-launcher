@@ -1,11 +1,11 @@
-//! The parts of the window: a group with its heading, buttons, a choice among several, a bar of
-//! progress, a box of log lines with what it keeps (`Feed`), and the lines that tell a failure. Each carries a debug
+//! The parts of the window: a group with its heading, buttons, a choice among several, a switch,
+//! the frame of a text field, a bar of progress, a box of log lines with what it keeps (`Feed`), and the lines that tell a failure. Each carries a debug
 //! selector the window's tests find it by.
 
 use gpui::{
     Div, FontWeight, InteractiveElement as _, ParentElement as _, Role, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, div,
-    prelude::FluentBuilder as _, relative,
+    prelude::FluentBuilder as _, px, relative,
 };
 
 use std::{cell::Cell, rc::Rc};
@@ -13,7 +13,7 @@ use std::{cell::Cell, rc::Rc};
 use super::scrollbar::{at_end, takes_wheel};
 use super::theme::{
     BUTTON_PAD_X, BUTTON_PAD_Y, FS_LABEL, FS_SM, FS_TITLE, LOG_HEIGHT, PROGRESS_HEIGHT, RADIUS_SM,
-    SP_2, SP_3, Theme,
+    SP_2, SP_3, SWITCH_HEIGHT, SWITCH_WIDTH, Theme,
 };
 use crate::child::lines::Tail;
 
@@ -119,6 +119,84 @@ pub fn choice(theme: &Theme, id: &str, label: &str, chosen: bool) -> Stateful<Di
             }
         })
         .child(text(label.to_owned()))
+}
+
+/// A switch of a setting that is on or off: a track filled with the accent while on, its knob
+/// at the end it stands at, and the state in words beside it.
+pub fn switch(theme: &Theme, id: &str, label: &str, on: bool) -> Stateful<Div> {
+    let selector = format!("switch-{id}");
+    let (hover, focused) = (theme.hover, theme.accent);
+    let track = div()
+        .flex_none()
+        .w(SWITCH_WIDTH)
+        .h(SWITCH_HEIGHT)
+        .p(px(2.))
+        .rounded_full()
+        .border_1()
+        .flex()
+        .items_center()
+        .map(|track| {
+            if on {
+                track
+                    .bg(theme.accent)
+                    .border_color(theme.accent)
+                    .justify_end()
+            } else {
+                track
+                    .bg(theme.surface)
+                    .border_color(theme.muted)
+                    .justify_start()
+            }
+        })
+        .child(div().size(SWITCH_HEIGHT - px(8.)).rounded_full().bg(if on {
+            theme.surface_raised
+        } else {
+            theme.muted
+        }));
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .role(Role::Switch)
+        .aria_label(label.to_owned())
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .tab_index(0)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(SP_2)
+        .px(SP_2)
+        .py(px(4.))
+        .rounded(RADIUS_SM)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .focus_visible(move |s| s.border_color(focused))
+        .child(track)
+        .child(
+            div()
+                .text_size(FS_LABEL)
+                .line_height(relative(1.2))
+                .child(text(if on { "オン" } else { "オフ" })),
+        )
+}
+
+/// The frame of a one-line text field `id`, its border the accent while it has the keyboard.
+pub fn field(theme: &Theme, id: &str, focused: bool) -> Stateful<Div> {
+    let selector = format!("{id}-field");
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .min_w(gpui::px(0.))
+        .px(BUTTON_PAD_X)
+        .py(BUTTON_PAD_Y)
+        .border_1()
+        .border_color(if focused { theme.accent } else { theme.border })
+        .rounded(RADIUS_SM)
+        .bg(theme.surface_raised)
+        .text_size(FS_LABEL)
+        .line_height(relative(1.2))
+        .overflow_hidden()
 }
 
 /// A failure, in the danger colour: what went wrong and with what.

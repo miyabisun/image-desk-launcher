@@ -213,6 +213,10 @@ impl Machine for Fake {
         Ok(())
     }
 
+    fn home_address(&self) -> Option<std::net::IpAddr> {
+        Some(std::net::IpAddr::from([192, 0, 2, 7]))
+    }
+
     fn mend(&self, path: &Path, places: &crate::update::swap::Places) -> Option<Mended> {
         self.mend_asked
             .borrow_mut()
@@ -314,6 +318,18 @@ fn pick(vcx: &mut VisualTestContext, folder: Option<&Path>) {
     vcx.run_until_parked();
 }
 
+/// Opens the settings in place of the page, or closes them.
+fn settings_view(vcx: &mut VisualTestContext, open: bool) {
+    if bounds(vcx, "group-start").is_some() != open {
+        click(vcx, "button-settings");
+    }
+    assert_eq!(
+        bounds(vcx, "group-start").is_some(),
+        open,
+        "the settings are open: {open}"
+    );
+}
+
 fn kept(places: &Places) -> (Settings, Option<String>) {
     Settings::load(&places.settings)
 }
@@ -323,6 +339,11 @@ fn with_nothing_kept_it_shows_the_default_folder_and_writes_nothing(cx: &mut Tes
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
     let (_, vcx) = open(cx, &places);
+    assert!(
+        !shown_folder(vcx, &places.default_folder),
+        "in the settings"
+    );
+    settings_view(vcx, true);
     assert!(shown_folder(vcx, &places.default_folder));
     assert!(shows(vcx, "インストール先") && shows(vcx, "テーマ"));
     for name in ["自動", "ライト", "ダーク"] {
@@ -342,6 +363,7 @@ fn a_folder_picked_is_shown_kept_and_put_back_to_the_default(cx: &mut TestAppCon
     let picked = dir.path().join("ドライブ D").join("image-desk");
     std::fs::create_dir_all(&picked).unwrap();
     let (_, vcx) = open(cx, &places);
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&picked));
     assert!(shown_folder(vcx, &picked));
@@ -351,6 +373,7 @@ fn a_folder_picked_is_shown_kept_and_put_back_to_the_default(cx: &mut TestAppCon
     // the next start opens on it
     let mut next = TestAppContext::single();
     let (_, again) = open(&mut next, &places);
+    settings_view(again, true);
     assert!(shown_folder(again, &picked));
 
     click(vcx, "button-reset-folder");
@@ -364,6 +387,7 @@ fn picking_the_default_folder_keeps_no_folder(cx: &mut TestAppContext) {
     let places = places(dir.path());
     std::fs::create_dir_all(&places.default_folder).unwrap();
     let (_, vcx) = open(cx, &places);
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&places.default_folder));
     assert!(shown_folder(vcx, &places.default_folder));
@@ -376,6 +400,7 @@ fn a_folder_it_cannot_install_into_is_refused_and_the_one_before_stays(cx: &mut 
     let places = places(dir.path());
     let missing = dir.path().join("missing");
     let (_, vcx) = open(cx, &places);
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&missing));
     assert!(shown_folder(vcx, &places.default_folder));
@@ -402,6 +427,7 @@ fn closing_the_picker_changes_nothing_and_it_opens_again(cx: &mut TestAppContext
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
     let (_, vcx) = open(cx, &places);
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
     // pressed again while it is open: the one picker stays
     click(vcx, "button-change-folder");
@@ -419,8 +445,13 @@ fn the_keyboard_reaches_the_install_and_the_folder_picker(cx: &mut TestAppContex
     let places = places(dir.path());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    // back from the end over the three themes; the buttons that cannot be used now (既定に戻す)
-    // are passed over
+    // the buttons that cannot be used now (まとめて起動, 更新) are passed over: the settings first
+    keys(vcx, "tab enter");
+    assert!(
+        bounds(vcx, "group-start").is_some(),
+        "Tab then Enter opens the settings"
+    );
+    // back from there over the three themes, past 既定に戻す, which cannot be used now
     keys(vcx, "shift-tab shift-tab shift-tab shift-tab enter");
     assert!(
         vcx.did_prompt_for_paths(),
@@ -432,8 +463,12 @@ fn the_keyboard_reaches_the_install_and_the_folder_picker(cx: &mut TestAppContex
     let mut again = TestAppContext::single();
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(&mut again, &places, Rc::clone(&fake));
-    keys(vcx, "tab enter");
-    assert_eq!(fake.installs.borrow().len(), 1, "Tab then Enter installs");
+    keys(vcx, "tab tab enter");
+    assert_eq!(
+        fake.installs.borrow().len(),
+        1,
+        "Tab past the settings, then Enter installs"
+    );
 }
 
 #[gpui::test]
@@ -441,6 +476,7 @@ fn each_theme_chosen_is_kept(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
     let (_, vcx) = open(cx, &places);
+    settings_view(vcx, true);
     for (choice, name) in ThemeChoice::ALL.into_iter().rev() {
         click(vcx, &format!("choice-{name}"));
         assert_eq!(kept(&places).0.theme, choice, "{name}");
@@ -456,6 +492,11 @@ fn a_settings_file_it_cannot_read_is_told_until_the_settings_are_kept(cx: &mut T
     let (_, vcx) = open(cx, &places);
     let trouble = bounds(vcx, "trouble-settings").expect("the trouble is told");
     assert!(trouble.size.width > px(0.));
+    settings_view(vcx, true);
+    assert!(
+        bounds(vcx, "trouble-settings").is_some(),
+        "in the settings too"
+    );
     assert!(shown_folder(vcx, &places.default_folder), "the defaults");
     click(vcx, "choice-ダーク");
     assert!(bounds(vcx, "trouble-settings").is_none(), "kept anew");
@@ -472,6 +513,7 @@ fn settings_it_cannot_keep_are_told(cx: &mut TestAppContext) {
         ..places(dir.path())
     };
     let (_, vcx) = open(cx, &places);
+    settings_view(vcx, true);
     click(vcx, "choice-ライト");
     assert!(bounds(vcx, "trouble-settings").is_some());
 }
@@ -490,19 +532,21 @@ fn a_long_folder_wraps_inside_the_narrowest_window(cx: &mut TestAppContext) {
     }
     std::fs::create_dir_all(&picked).unwrap();
     let (_, vcx) = open(cx, &places);
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&picked));
     vcx.simulate_resize(size(px(360.), px(300.)));
-    for selector in [
-        "install-folder",
-        "button-change-folder",
-        "button-reset-folder",
-        "choice-ダーク",
-        "button-install",
-        "button-start",
-        "button-stop",
-        "button-open-log",
+    for (selector, settings) in [
+        ("install-folder", true),
+        ("button-change-folder", true),
+        ("button-reset-folder", true),
+        ("choice-ダーク", true),
+        ("button-install", false),
+        ("button-start", false),
+        ("button-stop", false),
+        ("button-open-log", false),
     ] {
+        settings_view(vcx, settings);
         let at = bounds(vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
         assert!(
             at.origin.x >= px(16.) && at.right() <= px(360. - 16.),
@@ -603,7 +647,9 @@ fn an_install_shows_its_stage_progress_and_lines_and_ends_stopped(cx: &mut TestA
     // nothing else is begun meanwhile, nor is the folder changed
     click(vcx, "button-install");
     click(vcx, "button-start");
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
+    settings_view(vcx, false);
     assert_eq!(fake.installs.borrow().len(), 1);
     assert!(fake.starts.borrow().is_empty());
     assert!(!vcx.did_prompt_for_paths());
@@ -685,8 +731,10 @@ fn comfyui_installed_is_started_answers_and_is_stopped(cx: &mut TestAppContext) 
     tell(&fake, vcx, Event::Answered);
     assert!(shows(vcx, "稼働中") && shows(vcx, "http://127.0.0.1:8188 で応答しています"));
     assert!(shows(vcx, "Starting server"));
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
     assert!(!vcx.did_prompt_for_paths(), "not while it runs");
+    settings_view(vcx, false);
 
     click(vcx, "button-stop");
     assert_eq!(fake.stops(), 1);
@@ -757,10 +805,14 @@ fn another_install_folder_shows_how_far_comfyui_is_installed_there(cx: &mut Test
     installed(&picked, whole());
     let (_, vcx) = open(cx, &places);
     assert!(shows(vcx, "未導入"));
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&picked));
+    settings_view(vcx, false);
     assert!(shows(vcx, "停止中"));
+    settings_view(vcx, true);
     click(vcx, "button-reset-folder");
+    settings_view(vcx, false);
     assert!(shows(vcx, "未導入"));
 }
 
@@ -905,10 +957,7 @@ fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     vcx.simulate_resize(size(px(640.), px(400.)));
-    click(vcx, "button-install");
-    for line in 0..40 {
-        tell(&fake, vcx, Event::Log(format!("line {line}")));
-    }
+    settings_view(vcx, true);
     let height = px(400.);
     let below = bounds(vcx, "choice-ダーク").expect("drawn");
     assert!(
@@ -922,8 +971,8 @@ fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
         thumb.top() <= top_bar.bottom() + px(1.) && thumb.right() <= px(640.),
         "the bar of the page begins under the top: {thumb:?}"
     );
-    // over the page, above the log
-    let page = bounds(vcx, "group-comfyui").expect("drawn").origin + gpui::point(px(20.), px(10.));
+    // over the page, on a heading
+    let page = bounds(vcx, "group-start").expect("drawn").origin + gpui::point(px(20.), px(10.));
     for _ in 0..20 {
         vcx.simulate_event(gpui::ScrollEvent {
             position: page,
@@ -954,9 +1003,11 @@ fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
     vcx.simulate_mouse_down(held, gpui::MouseButton::Left, Modifiers::none());
     vcx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
     vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
-    assert!(shows(vcx, "未導入") || shows(vcx, "導入中"));
-    let top = bounds(vcx, "group-comfyui").expect("drawn");
-    assert!(top.top() >= top_bar.bottom(), "back at the top: {top:?}");
+    let top = bounds(vcx, "group-start").expect("drawn");
+    assert!(
+        top.top() >= top_bar.bottom() && top.top() <= top_bar.bottom() + px(20.),
+        "back at the top: {top:?}"
+    );
     assert!(bounds(vcx, "page-thumb").unwrap().top() <= top_bar.bottom() + px(1.));
 
     // a window made tall enough has no thumb left, from the next frame on (which the test
@@ -1119,7 +1170,9 @@ fn a_model_is_fetched_whole_with_comfyui_not_installed_and_tells_how_far_it_has_
     // nothing else is done to it meanwhile, nor is the folder changed
     click(vcx, &format!("button-fetch-{TURBO}"));
     click(vcx, &format!("button-remove-{TURBO}"));
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
+    settings_view(vcx, false);
     assert_eq!(fake.fetches.borrow().len(), 1);
     assert!(bounds(vcx, "confirm-remove").is_none());
     assert!(!vcx.did_prompt_for_paths());
@@ -1131,6 +1184,7 @@ fn a_model_is_fetched_whole_with_comfyui_not_installed_and_tells_how_far_it_has_
     assert!(bounds(vcx, &format!("progress-model-{TURBO}")).is_none());
     // what the other Anima shares is there
     assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 4.18 GB"));
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
     assert!(vcx.did_prompt_for_paths(), "the folder can change again");
 }
@@ -1696,8 +1750,11 @@ fn the_server_is_told_the_comfyui_and_the_catalogs_the_launcher_lists(cx: &mut T
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert_eq!(
         server_settings(&places),
-        image_desk_config::Config::default(),
-        "the ComfyUI on its own port, no catalogs"
+        image_desk_config::Config {
+            comfyui_models: Some(models_of(&places).display().to_string()),
+            ..image_desk_config::Config::default()
+        },
+        "the ComfyUI on its own port, no catalogs, the models of the install folder"
     );
 
     let file = dir.path().join("extra.yaml");
@@ -1746,6 +1803,7 @@ fn the_other_settings_of_the_server_stay_and_its_comfyui_follows_the_port(cx: &m
             comfyui: "http://127.0.0.1:8196".to_owned(),
             catalogs: Vec::new(),
             manage_models: false,
+            comfyui_models: Some(models_of(&places).display().to_string()),
             ..image_desk_config::Config::default()
         }
     );
@@ -1756,8 +1814,11 @@ fn a_server_settings_file_that_tells_them_already_is_left_as_it_is(cx: &mut Test
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
     std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
-    let mine = "# mine\ncomfyui: http://127.0.0.1:8188\nmanage_models: true\n";
-    std::fs::write(&places.server_settings, mine).unwrap();
+    let mine = format!(
+        "# mine\ncomfyui: http://127.0.0.1:8188\nmanage_models: true\ncomfyui_models: {}\n",
+        models_of(&places).display()
+    );
+    std::fs::write(&places.server_settings, &mine).unwrap();
     let (_, _vcx) = open(cx, &places);
     assert_eq!(
         std::fs::read_to_string(&places.server_settings).unwrap(),
@@ -1792,8 +1853,10 @@ fn a_server_settings_file_it_cannot_read_is_left_alone_and_told_with_its_path(
     std::fs::write(&places.server_settings, "manage_models: false\n").unwrap();
     let picked = dir.path().join("picked");
     std::fs::create_dir_all(&picked).unwrap();
+    settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&picked));
+    settings_view(vcx, false);
     assert!(bounds(vcx, "trouble-server-settings").is_none());
     let settings = server_settings(&places);
     assert_eq!(settings.comfyui, "http://127.0.0.1:8188");
@@ -2136,7 +2199,7 @@ fn the_top_lies_inside_the_narrowest_window(cx: &mut TestAppContext) {
     vcx.simulate_resize(size(px(360.), px(300.)));
     let top = bounds(vcx, "top-bar").expect("drawn");
     assert!(
-        top.top() == px(0.) && top.bottom() <= px(180.),
+        top.top() == px(0.) && top.bottom() <= px(210.),
         "the page keeps room under it: {top:?}"
     );
     for selector in [
@@ -2147,6 +2210,7 @@ fn the_top_lies_inside_the_narrowest_window(cx: &mut TestAppContext) {
         "update-state",
         "button-check-update",
         "button-update",
+        "button-settings",
         "top-hint",
     ] {
         let at = bounds(vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
@@ -2582,4 +2646,250 @@ fn the_update_before_is_told_as_the_window_opens_and_what_ran_starts_again(
         (fake.starts.borrow().len(), fake.serves.borrow().len()),
         (0, 1)
     );
+}
+
+/// Types `text` over what the field `id` holds, as pasted.
+fn type_into(vcx: &mut VisualTestContext, id: &str, text: &str) {
+    click(vcx, &format!("{id}-field"));
+    if text.is_empty() {
+        keys(vcx, "ctrl-a backspace");
+    } else {
+        vcx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned())));
+        keys(vcx, "ctrl-a ctrl-v");
+    }
+}
+
+/// What the field `id` holds.
+fn field_text(launcher: &Entity<Launcher>, vcx: &mut VisualTestContext, id: &str) -> String {
+    launcher.read_with(vcx, |this, cx| {
+        let field = match id {
+            "server-port" => &this.form.server_port,
+            "comfyui-port" => &this.form.comfyui_port,
+            _ => &this.form.video_desk,
+        };
+        field.read(cx).text().to_owned()
+    })
+}
+
+#[gpui::test]
+fn the_settings_of_the_server_are_shown_as_kept_and_kept_once_they_check(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let (launcher, vcx) = open(cx, &places);
+    settings_view(vcx, true);
+    assert_eq!(field_text(&launcher, vcx, "server-port"), "5020");
+    assert_eq!(field_text(&launcher, vcx, "comfyui-port"), "8188");
+    assert!(
+        shows(vcx, "オン") && shows(vcx, "オフ"),
+        "the switches say how they stand"
+    );
+    assert!(
+        bounds(vcx, "video-desk-field").is_none(),
+        "until video-desk is on"
+    );
+
+    click(vcx, "switch-restricted");
+    click(vcx, "switch-video-desk");
+    type_into(vcx, "video-desk", "http://192.0.2.1:5018");
+    type_into(vcx, "server-port", "5937");
+    type_into(vcx, "comfyui-port", "8196");
+    click(vcx, "choice-home");
+    assert!(
+        shows(vcx, super::settings::HOME_NOTE),
+        "what opening to the home means"
+    );
+    click(vcx, "button-save-settings");
+    let settings = kept(&places).0;
+    assert_eq!(
+        (
+            settings.restricted_categories,
+            settings.video_desk,
+            settings.video_desk_url.as_deref(),
+            settings.server_port,
+            settings.comfyui_port,
+            settings.open_to_lan,
+        ),
+        (false, true, Some("http://192.0.2.1:5018"), 5937, 8196, true)
+    );
+    assert!(shows(vcx, super::settings::SAVED_NOTE));
+    assert!(shows(
+        vcx,
+        "家の中の機器からは http://192.0.2.7:5937 で開きます。"
+    ));
+    assert_eq!(
+        server_settings(&places).comfyui,
+        "http://127.0.0.1:8196",
+        "the server is told the ComfyUI of the port kept"
+    );
+
+    // what is typed and not kept goes back to what is kept
+    type_into(vcx, "server-port", "6000");
+    click(vcx, "button-revert-settings");
+    assert_eq!(field_text(&launcher, vcx, "server-port"), "5937");
+}
+
+#[gpui::test]
+fn settings_that_do_not_check_say_why_beside_their_field_and_nothing_is_kept(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let (_, vcx) = open(cx, &places);
+    settings_view(vcx, true);
+    type_into(vcx, "server-port", "70000");
+    click(vcx, "switch-video-desk");
+    type_into(vcx, "video-desk", "192.0.2.1:5018");
+    click(vcx, "button-save-settings");
+    assert!(shows(vcx, "1 から 65535 までの数にしてください"));
+    assert!(bounds(vcx, "trouble-server-port").is_some());
+    assert!(shows(
+        vcx,
+        "http:// か https:// で始まる URL にしてください"
+    ));
+    let below = |vcx: &mut VisualTestContext, field: &str| {
+        let (field_at, trouble) = (
+            bounds(vcx, &format!("{field}-field")).unwrap(),
+            bounds(vcx, &format!("trouble-{field}")).unwrap(),
+        );
+        trouble.top() >= field_at.bottom() && trouble.top() <= field_at.bottom() + px(12.)
+    };
+    assert!(
+        below(vcx, "server-port") && below(vcx, "video-desk"),
+        "beside their field"
+    );
+    assert!(!places.settings.exists(), "nothing was kept");
+
+    // typed again, a field says nothing more until it is saved; Enter saves
+    type_into(vcx, "server-port", "5020");
+    assert!(bounds(vcx, "trouble-server-port").is_none());
+    assert!(
+        bounds(vcx, "trouble-video-desk").is_some(),
+        "the other stays"
+    );
+    type_into(vcx, "video-desk", "http://192.0.2.1:5018");
+    type_into(vcx, "comfyui-port", "5020");
+    keys(vcx, "enter");
+    assert!(shows(vcx, "サーバーと同じポートにはできません"));
+    assert!(bounds(vcx, "trouble-comfyui-port").is_some());
+    assert!(!places.settings.exists());
+}
+
+#[gpui::test]
+fn what_runs_otherwise_than_the_settings_kept_is_told_and_restarted_as_they_say(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-start-all");
+    tell(&fake, vcx, Event::Answered);
+    tell_server(&fake, vcx, child::Event::Answered);
+    settings_view(vcx, true);
+    assert!(bounds(vcx, "button-restart-settings").is_none(), "as kept");
+    click(vcx, "switch-restricted");
+    assert!(
+        bounds(vcx, "button-restart-settings").is_none(),
+        "not until it is kept"
+    );
+    type_into(vcx, "server-port", "5937");
+    type_into(vcx, "comfyui-port", "8196");
+    click(vcx, "button-save-settings");
+    assert!(shows(vcx, "保存した設定は、再起動すると反映されます。"));
+    settings_view(vcx, false);
+    assert!(bounds(vcx, "button-restart-server").is_some());
+    assert!(bounds(vcx, "button-restart-comfyui").is_some());
+    // until then, they are asked and opened where they run
+    answering(&fake, vcx, &[COMFYUI_ASKED, SERVER_ASKED]);
+    assert!(shows(vcx, "ComfyUI 稼働中") && shows(vcx, "サーバー 稼働中"));
+    click(vcx, "button-open-desk");
+    assert_eq!(*fake.browsed.borrow(), ["http://127.0.0.1:5020"]);
+
+    // the server alone first
+    click(vcx, "button-restart-server");
+    assert_eq!(fake.serve_stops.load(Ordering::Relaxed), 1);
+    assert_eq!(fake.stops(), 0, "ComfyUI goes on");
+    tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
+    {
+        let serves = fake.serves.borrow();
+        assert_eq!(serves.len(), 2, "started again");
+        let env: Vec<_> = serves[1]
+            .run
+            .env
+            .iter()
+            .map(|(key, value)| format!("{}={}", key.to_string_lossy(), value.to_string_lossy()))
+            .collect();
+        assert!(env.contains(&"PORT=5937".to_owned()), "{env:?}");
+        assert!(
+            env.contains(&"IMAGE_DESK_RESTRICTED_CATEGORIES=off".to_owned()),
+            "{env:?}"
+        );
+    }
+    tell_server(&fake, vcx, child::Event::Answered);
+    assert!(bounds(vcx, "button-restart-server").is_none());
+    assert!(bounds(vcx, "button-restart-comfyui").is_some());
+    answering(
+        &fake,
+        vcx,
+        &[COMFYUI_ASKED, "http://127.0.0.1:5937/healthz"],
+    );
+    assert!(shows(vcx, "サーバー 稼働中"), "asked on its new port");
+
+    click(vcx, "button-restart-comfyui");
+    tell(&fake, vcx, Event::Exited("シグナル 15 で終了".to_owned()));
+    assert_eq!(fake.starts.borrow().len(), 2);
+    assert_eq!(fake.starts.borrow()[1].url, "http://127.0.0.1:8196");
+    assert!(bounds(vcx, "button-restart-comfyui").is_none());
+}
+
+#[gpui::test]
+fn the_server_is_told_the_models_of_the_install_folder_and_restarted_to_follow_it(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    settings_view(vcx, true);
+    click(vcx, "button-change-folder");
+    pick(vcx, Some(&picked));
+    assert_eq!(
+        server_settings(&places).comfyui_models,
+        Some(layout_of(&picked).models().display().to_string())
+    );
+    assert!(
+        bounds(vcx, "button-restart-settings").is_some(),
+        "the server reads it as it starts"
+    );
+    click(vcx, "button-restart-settings");
+    tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
+    assert_eq!(fake.serves.borrow().len(), 2);
+    assert!(bounds(vcx, "button-restart-settings").is_none());
+}
+
+#[gpui::test]
+fn a_server_started_with_another_switch_than_kept_is_told_to_be_restarted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    settings_view(vcx, true);
+    let told = std::fs::read_to_string(&places.server_settings).unwrap();
+    click(vcx, "switch-restricted");
+    click(vcx, "button-save-settings");
+    assert_eq!(
+        std::fs::read_to_string(&places.server_settings).unwrap(),
+        told,
+        "its settings file says the same"
+    );
+    assert!(bounds(vcx, "button-restart-settings").is_some());
+    // put back as it was started, nothing is to be restarted
+    click(vcx, "switch-restricted");
+    click(vcx, "button-save-settings");
+    assert!(bounds(vcx, "button-restart-settings").is_none());
 }

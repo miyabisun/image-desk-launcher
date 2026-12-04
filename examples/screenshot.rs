@@ -89,6 +89,10 @@ impl Machine for Idle {
         Err("not in a picture".to_owned())
     }
 
+    fn home_address(&self) -> Option<std::net::IpAddr> {
+        Some(std::net::IpAddr::from([192, 168, 1, 10]))
+    }
+
     fn mend(&self, _: &std::path::Path, _: &update::swap::Places) -> Option<update::swap::Mended> {
         None
     }

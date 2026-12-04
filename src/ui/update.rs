@@ -259,7 +259,8 @@ impl Launcher {
         }
     }
 
-    /// The row of the top about the update: where it stands, and its buttons.
+    /// The row of the top about the update: where it stands, and its buttons, with the one of
+    /// the settings after them.
     pub(super) fn update_row(
         &self,
         theme: &Theme,
@@ -293,7 +294,12 @@ impl Launcher {
                     .line_height(gpui::relative(1.5))
                     .child(text(said)),
             )
-            .child(row().child(check).child(take))
+            .child(
+                row()
+                    .child(check)
+                    .child(take)
+                    .child(self.settings_button(theme, cx)),
+            )
     }
 
     /// The line of the top under it about the update, if there is anything more to say.

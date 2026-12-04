@@ -39,13 +39,26 @@ pub(super) struct Answers {
 
 impl Launcher {
     /// The address of the server the launcher starts.
-    fn desk_url(&self) -> String {
-        url(self.settings.server_port)
+    pub(super) fn desk_url(&self) -> String {
+        url(self.server_port())
     }
 
-    /// The address of the ComfyUI the launcher starts.
-    fn comfyui_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.settings.comfyui_port)
+    /// The port of the server: the one it was started on while it goes on, else the one kept.
+    fn server_port(&self) -> u16 {
+        match (&self.serve.phase, &self.ran.server) {
+            (Phase::Starting | Phase::Running | Phase::Stopping, Some(started)) => started.port,
+            _ => self.settings.server_port,
+        }
+    }
+
+    /// The address of the ComfyUI the launcher starts: on the port it was started on while it
+    /// goes on, else the one kept.
+    pub(super) fn comfyui_url(&self) -> String {
+        let port = match (&self.comfy.phase, self.ran.comfyui_port) {
+            (ComfyPhase::Starting | ComfyPhase::Running | ComfyPhase::Stopping, Some(port)) => port,
+            _ => self.settings.comfyui_port,
+        };
+        format!("http://127.0.0.1:{port}")
     }
 
     /// Asks ComfyUI and the server whether they answer now, and every few seconds from now on.
@@ -106,6 +119,8 @@ impl Launcher {
             &self.settings,
         );
         tracing::info!("the server starts at {}", launch.url);
+        self.ran.server = Some(crate::server::options::Started::of(&self.settings));
+        self.ran.told_since_server = false;
         self.serve_log = Some(launch.log.clone());
         self.serve_generation += 1;
         self.serve_feed.clear();
@@ -142,13 +157,14 @@ impl Launcher {
             Event::Log(line) => self.serve_feed.push(line),
             Event::Exited(ref exit) => {
                 tracing::info!("the server ended: {exit:?}");
-                self.serve.apply(&event, self.settings.server_port);
+                self.serve.apply(&event, self.server_port());
                 self.serving = None;
                 self.answers.server = false;
                 self.swap_when_stopped(cx);
+                self.restart_when_stopped(cx);
             }
             Event::Answered => {
-                self.serve.apply(&event, self.settings.server_port);
+                self.serve.apply(&event, self.server_port());
                 self.answers.server = true;
             }
         }
@@ -250,6 +266,7 @@ impl Launcher {
                 }))
             },
         );
+
         div()
             .id("top-bar")
             .debug_selector(|| "top-bar".to_owned())
@@ -270,9 +287,12 @@ impl Launcher {
                     .child(row().children(lamps))
                     .child(row().child(start).child(open)),
             )
+            // the button of the settings beside those of the update, where it leaves the first
+            // row on one line in a window of the usual width
             .child(self.update_row(theme, cx))
             .children(self.update_line(theme))
-            .children(board.hint.map(|hint| {
+            // what the hint points to is on the page, not in the settings
+            .children(board.hint.filter(|_| !self.form.open).map(|hint| {
                 div()
                     .debug_selector(|| "top-hint".to_owned())
                     .text_size(FS_SM)
@@ -280,6 +300,26 @@ impl Launcher {
                     .text_color(theme.muted)
                     .child(text(hint))
             }))
+    }
+
+    /// The button that opens and closes the settings.
+    pub(super) fn settings_button(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        // pressed while the settings are open, as a choice chosen; pressed again, the page
+        let open = self.form.open;
+        button(theme, "settings", "設定", true)
+            .aria_toggled(if open {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .when(open, |button| {
+                button.bg(theme.accent_subtle).border_color(theme.accent)
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx)))
     }
 
     /// The server's group: where it stands, its buttons, why it could not start, and what it
@@ -348,6 +388,7 @@ impl Launcher {
         group(theme, "server", "サーバー")
             .child(state)
             .child(buttons)
+            .children(self.restart_notice(theme, "server", super::settings::SERVER, cx))
             .children(
                 serve
                     .trouble

@@ -1,5 +1,6 @@
 //! The server as the launcher starts it: the executable beside the launcher, answering on this
-//! machine alone (so that Windows asks nothing of its firewall), with the switches the launcher's
+//! machine alone (so that Windows asks nothing of its firewall) unless the settings open it to
+//! the other machines of the home, with the switches the launcher's
 //! settings keep, its output kept in `logs/server.log` of the install folder. It is given no
 //! settings file nor state directory: it reads its own default ones, which the launcher writes
 //! its settings into, so that the pictures and their history stay where they are when the
@@ -14,8 +15,12 @@ use crate::{
     settings::Settings,
 };
 
-/// The address the server the launcher starts listens on: this machine alone.
+/// The address the server the launcher starts listens on: this machine alone, and where it is
+/// asked and opened.
 pub const HOST: &str = "127.0.0.1";
+
+/// The address a server open to the other machines of the home listens on: every interface.
+pub const EVERYWHERE: &str = "0.0.0.0";
 
 /// The address the server answers on at `port`.
 #[must_use]
@@ -35,7 +40,15 @@ pub fn launch(program: &Path, root: &Path, logs: &Path, settings: &Settings) -> 
             args: Vec::new(),
             dir: root.to_path_buf(),
             env: [
-                (env::HOST, HOST.to_owned()),
+                (
+                    env::HOST,
+                    if settings.open_to_lan {
+                        EVERYWHERE
+                    } else {
+                        HOST
+                    }
+                    .to_owned(),
+                ),
                 (env::PORT, settings.server_port.to_string()),
                 (
                     env::RESTRICTED_CATEGORIES,
@@ -141,6 +154,28 @@ mod tests {
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
         );
         assert_eq!(launch.url, "http://127.0.0.1:5937");
+    }
+
+    #[test]
+    fn a_server_open_to_the_home_listens_on_every_interface_and_is_asked_on_this_machine() {
+        let (program, root) = (
+            PathBuf::from("/opt/desk/image-desk"),
+            PathBuf::from("/data/desk"),
+        );
+        let open = Settings {
+            open_to_lan: true,
+            ..Settings::default()
+        };
+        let launch = launch(&program, &root, &root.join("logs"), &open);
+        assert_eq!(
+            env_of(&launch)[0],
+            ("HOST".to_owned(), "0.0.0.0".to_owned())
+        );
+        assert_eq!(
+            launch.url, "http://127.0.0.1:5020",
+            "opened on this machine"
+        );
+        assert_eq!(launch.probe, "http://127.0.0.1:5020/healthz");
     }
 
     fn exit(how: &str, last: Option<&str>) -> Exit {

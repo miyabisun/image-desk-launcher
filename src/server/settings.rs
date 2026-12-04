@@ -1,5 +1,6 @@
-//! The settings of the image-desk server that the launcher keeps: the ComfyUI it manages and the
-//! catalogs it adds, written into the server's settings file (`image_desk_config`) so that the
+//! The settings of the image-desk server that the launcher keeps: the ComfyUI it manages, the
+//! catalogs it adds and the models folder of that ComfyUI (which the server puts the LoRAs it
+//! fetches into), written into the server's settings file (`image_desk_config`) so that the
 //! server, started by the launcher or by hand, has the same setup. The other settings of the file
 //! stay as they are, and a file that cannot be read is left alone. A catalog of the web is told
 //! by the copy the launcher keeps of it, so that the server starts with the same models without
@@ -11,7 +12,7 @@ use image_desk_catalog::is_web;
 use image_desk_config::{parse, text};
 
 /// What tells a reader of the settings file who writes into it.
-const HEADER: &str = "# image-desk-launcher keeps `comfyui` and `catalogs` as its settings say; the other settings stay as written.\n";
+const HEADER: &str = "# image-desk-launcher keeps `comfyui`, `catalogs` and `comfyui_models` as its settings say; the other settings stay as written.\n";
 
 /// What the server is told of the added catalog `entry` of the launcher's settings, whose models
 /// are `listed` or not: a file by the entry itself, a catalog of the web by its `copy` (none
@@ -28,7 +29,8 @@ pub fn told(entry: &str, listed: bool, copy: Option<&Path>) -> Option<String> {
     }
 }
 
-/// The text of the settings file once it tells the server `comfyui` and `catalogs`, the other
+/// The text of the settings file once it tells the server `comfyui`, `catalogs` and the models
+/// folder `models`, the other
 /// settings of the file as it is (`existing`, none when there is no file) kept: none when the
 /// file tells them already.
 ///
@@ -39,32 +41,40 @@ pub fn rewrite(
     existing: Option<&str>,
     comfyui: &str,
     catalogs: &[String],
+    models: &str,
 ) -> Result<Option<String>, String> {
     let before = existing.map(parse).transpose()?;
     let mut config = before.clone().unwrap_or_default();
     comfyui.clone_into(&mut config.comfyui);
     config.catalogs = catalogs.to_vec();
+    config.comfyui_models = Some(models.to_owned());
     if before.as_ref() == Some(&config) {
         return Ok(None);
     }
     Ok(Some(format!("{HEADER}{}", text(&config))))
 }
 
-/// Writes `comfyui` and `catalogs` into the settings file at `path`, if it does not tell them
-/// already: whether it was written.
+/// Writes `comfyui`, `catalogs` and `models` into the settings file at `path`, if it does not
+/// tell them already: whether it was written.
 ///
 /// # Errors
 ///
 /// Tells, with the path, why the file could not be read, is no settings file of the server, or
 /// could not be written.
-pub fn write(path: &Path, comfyui: &str, catalogs: &[String]) -> Result<bool, String> {
+pub fn write(
+    path: &Path,
+    comfyui: &str,
+    catalogs: &[String],
+    models: &str,
+) -> Result<bool, String> {
     let at = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let existing = match std::fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(at(&error)),
     };
-    let Some(text) = rewrite(existing.as_deref(), comfyui, catalogs).map_err(|why| at(&why))?
+    let Some(text) =
+        rewrite(existing.as_deref(), comfyui, catalogs, models).map_err(|why| at(&why))?
     else {
         return Ok(false);
     };
@@ -87,6 +97,7 @@ mod tests {
     use super::*;
 
     const COMFYUI: &str = "http://127.0.0.1:8196";
+    const MODELS: &str = "/data/image-desk/models";
 
     fn catalogs(entries: &[&str]) -> Vec<String> {
         entries.iter().map(|entry| (*entry).to_owned()).collect()
@@ -122,7 +133,7 @@ mod tests {
 
     #[test]
     fn with_no_file_one_with_the_defaults_and_the_launcher_s_settings_is_written() {
-        let text = rewrite(None, COMFYUI, &catalogs(&["/srv/models.yaml"]))
+        let text = rewrite(None, COMFYUI, &catalogs(&["/srv/models.yaml"]), MODELS)
             .unwrap()
             .expect("written");
         assert!(text.starts_with("# image-desk-launcher "), "{text}");
@@ -131,6 +142,7 @@ mod tests {
             Ok(Config {
                 comfyui: COMFYUI.to_owned(),
                 catalogs: catalogs(&["/srv/models.yaml"]),
+                comfyui_models: Some(MODELS.to_owned()),
                 ..Config::default()
             })
         );
@@ -138,8 +150,8 @@ mod tests {
 
     #[test]
     fn the_other_settings_of_the_file_stay_and_the_launcher_s_take_their_place() {
-        let existing = "comfyui: http://127.0.0.1:8187\ncatalogs: [by-hand.yaml]\nmanage_models: false\ntag_sources: mirror/tags.yaml\n";
-        let text = rewrite(Some(existing), COMFYUI, &[])
+        let existing = "comfyui: http://127.0.0.1:8187\ncatalogs: [by-hand.yaml]\nmanage_models: false\ntag_sources: mirror/tags.yaml\ncomfyui_models: /elsewhere/models\n";
+        let text = rewrite(Some(existing), COMFYUI, &[], MODELS)
             .unwrap()
             .expect("written");
         assert_eq!(
@@ -149,30 +161,48 @@ mod tests {
                 catalogs: Vec::new(),
                 manage_models: false,
                 tag_sources: Some("mirror/tags.yaml".to_owned()),
-                ..Config::default()
+                comfyui_models: Some(MODELS.to_owned()),
             })
         );
     }
 
     #[test]
     fn a_file_that_tells_them_already_is_not_written_again() {
-        let first = rewrite(None, COMFYUI, &catalogs(&["a.yaml"]))
+        let first = rewrite(None, COMFYUI, &catalogs(&["a.yaml"]), MODELS)
             .unwrap()
             .unwrap();
         assert_eq!(
-            rewrite(Some(&first), COMFYUI, &catalogs(&["a.yaml"])),
+            rewrite(Some(&first), COMFYUI, &catalogs(&["a.yaml"]), MODELS),
             Ok(None)
         );
         // the same settings written otherwise, with comments of the user's
-        let by_hand = format!("# mine\ncatalogs:\n  - a.yaml\ncomfyui: {COMFYUI}\n");
+        let by_hand = format!(
+            "# mine\ncatalogs:\n  - a.yaml\ncomfyui_models: {MODELS}\ncomfyui: {COMFYUI}\n"
+        );
         assert_eq!(
-            rewrite(Some(&by_hand), COMFYUI, &catalogs(&["a.yaml"])),
+            rewrite(Some(&by_hand), COMFYUI, &catalogs(&["a.yaml"]), MODELS),
             Ok(None)
         );
         assert!(
-            rewrite(Some(&first), COMFYUI, &catalogs(&["a.yaml", "b.yaml"]))
-                .unwrap()
-                .is_some()
+            rewrite(
+                Some(&first),
+                COMFYUI,
+                &catalogs(&["a.yaml", "b.yaml"]),
+                MODELS
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            rewrite(
+                Some(&first),
+                COMFYUI,
+                &catalogs(&["a.yaml"]),
+                "/elsewhere/models"
+            )
+            .unwrap()
+            .is_some(),
+            "the models of another install folder"
         );
     }
 
@@ -183,7 +213,7 @@ mod tests {
             ("unknown_setting: 1\n", "unknown_setting"),
             ("comfyui: ftp://example.com\n", "comfyui"),
         ] {
-            let why = rewrite(Some(existing), COMFYUI, &[]).expect_err(existing);
+            let why = rewrite(Some(existing), COMFYUI, &[], MODELS).expect_err(existing);
             assert!(why.contains(told), "{existing:?}: {why}");
         }
     }
@@ -192,10 +222,10 @@ mod tests {
     fn the_file_is_written_whole_into_its_folder_and_left_when_it_tells_them() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image-desk").join("config.yaml");
-        assert_eq!(write(&path, COMFYUI, &[]), Ok(true));
+        assert_eq!(write(&path, COMFYUI, &[], MODELS), Ok(true));
         let written = std::fs::read_to_string(&path).unwrap();
         assert_eq!(parse(&written).unwrap().comfyui, COMFYUI);
-        assert_eq!(write(&path, COMFYUI, &[]), Ok(false), "as it is");
+        assert_eq!(write(&path, COMFYUI, &[], MODELS), Ok(false), "as it is");
         let left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -203,7 +233,7 @@ mod tests {
         assert_eq!(left, ["config.yaml"], "nothing beside it");
 
         std::fs::write(&path, "comfyui: [\n").unwrap();
-        let why = write(&path, COMFYUI, &[]).unwrap_err();
+        let why = write(&path, COMFYUI, &[], MODELS).unwrap_err();
         assert!(why.starts_with(&path.display().to_string()), "{why}");
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),

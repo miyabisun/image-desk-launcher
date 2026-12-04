@@ -8,6 +8,7 @@
 mod models;
 mod scrollbar;
 mod server;
+mod settings;
 mod text_input;
 mod theme;
 mod update;
@@ -64,7 +65,7 @@ const WINDOW: (f32, f32) = (640., 640.);
 const SMALLEST: (f32, f32) = (360., 300.);
 
 /// What the window says ComfyUI is, and what installing it takes.
-const COMFYUI_NOTE: &str = "画像を描く ComfyUI と、それが動く Python・PyTorch をインストール先に入れて動かします。入れるには、モデルとは別に約 7 GB の空きが要ります。";
+const COMFYUI_NOTE: &str = "画像を描く ComfyUI と、それが動く Python・PyTorch をインストール先に入れて動かします。入れるには、モデルとは別に約 7 GB の空きが要ります。インストール先は［設定］で変えられます。";
 
 /// How many of the lines ComfyUI or the install wrote out the window keeps.
 const LOG_LINES: usize = 500;
@@ -212,8 +213,12 @@ pub struct Launcher {
     updating: Option<Box<dyn Stop>>,
     update_generation: u64,
     before_update: crate::update::swap::Running,
+    /// The settings as the window shows them, and how what runs was started.
+    form: settings::Form,
+    ran: settings::Ran,
+    restarting: crate::update::swap::Running,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Launcher {
@@ -263,6 +268,8 @@ impl Launcher {
                 cx.notify();
             }
         });
+        let (form, mut subscriptions) = settings::Form::new(&settings, theme, cx);
+        subscriptions.extend([quit, submitted, changed]);
         let mut launcher = Self {
             places,
             settings,
@@ -307,8 +314,11 @@ impl Launcher {
             updating: None,
             update_generation: 0,
             before_update: crate::update::swap::Running::default(),
+            form,
+            ran: settings::Ran::default(),
+            restarting: crate::update::swap::Running::default(),
             focus,
-            _subscriptions: [quit, submitted, changed],
+            _subscriptions: subscriptions,
         };
         launcher.read_catalogs(cx);
         launcher.look_at_folder();
@@ -403,6 +413,7 @@ impl Launcher {
         }
         let launch = launch(&self.layout(), self.settings.comfyui_port);
         tracing::info!("ComfyUI starts at {}", launch.url);
+        self.ran.comfyui_port = Some(self.settings.comfyui_port);
         self.log_file = Some(launch.log.clone());
         let tell = self.listen(cx);
         match self.machine.start(launch, tell) {
@@ -439,6 +450,7 @@ impl Launcher {
                     if this.generation == generation {
                         this.heed(event);
                         this.swap_when_stopped(cx);
+                        this.restart_when_stopped(cx);
                         cx.notify();
                     }
                 });
@@ -595,7 +607,11 @@ impl Launcher {
             .map(|error| format!("設定を保存できませんでした: {error}"));
     }
 
-    fn install_group(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn install_group(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let folder = SharedString::from(self.install_folder().display().to_string());
         // Nothing changes the folder while the picker is open, nor while ComfyUI is installed
         // or runs in it, nor while a model is fetched into it; the default cannot be put back.
@@ -635,7 +651,7 @@ impl Launcher {
 
     fn comfyui_group(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let comfy = &self.comfy;
-        let url = format!("http://127.0.0.1:{}", self.settings.comfyui_port);
+        let url = self.comfyui_url();
         let detail = comfy.detail(&url);
         let took = self
             .stage_began
@@ -716,6 +732,7 @@ impl Launcher {
                     .map(|done| progress(theme, "comfyui", done)),
             )
             .child(buttons)
+            .children(self.restart_notice(theme, "comfyui", settings::COMFYUI, cx))
             .children(confirm)
             .children(
                 comfy
@@ -849,7 +866,11 @@ impl Launcher {
             )
     }
 
-    fn theme_group(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn theme_group(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         group(theme, "theme", "テーマ").child(row().id("themes").role(Role::RadioGroup).children(
             ThemeChoice::ALL.into_iter().map(|(option, name)| {
                 choice(theme, name, name, self.settings.theme == option)
@@ -868,8 +889,14 @@ impl Focusable for Launcher {
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::chosen(self.settings.theme, window.appearance());
-        self.catalog_field
-            .update(cx, |field, _| field.set_theme(theme));
+        for field in [
+            &self.catalog_field,
+            &self.form.server_port,
+            &self.form.comfyui_port,
+            &self.form.video_desk,
+        ] {
+            field.update(cx, |field, _| field.set_theme(theme));
+        }
         // The thumb is drawn from the page as it was laid out the frame before: once this
         // frame is laid out, the window is drawn again if the page changed with it.
         let drawn = self.page_extent();
@@ -934,11 +961,15 @@ impl Render for Launcher {
                                     .clone()
                                     .map(|message| trouble(&theme, "server-settings", message)),
                             )
-                            .child(self.comfyui_group(&theme, cx))
-                            .child(self.server_group(&theme, cx))
-                            .child(self.models_group(&theme, window, cx))
-                            .child(self.install_group(&theme, cx))
-                            .child(self.theme_group(&theme, cx)),
+                            .map(|page| {
+                                if self.form.open {
+                                    page.children(self.settings_page(&theme, window, cx))
+                                } else {
+                                    page.child(self.comfyui_group(&theme, cx))
+                                        .child(self.server_group(&theme, cx))
+                                        .child(self.models_group(&theme, window, cx))
+                                }
+                            }),
                     )
                     .children(self.page_bar(&theme, cx)),
             )

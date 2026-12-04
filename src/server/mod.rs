@@ -4,5 +4,6 @@
 
 pub mod board;
 pub mod launch;
+pub mod options;
 pub mod phase;
 pub mod settings;
