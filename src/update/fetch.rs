@@ -302,7 +302,6 @@ fn version_of(program: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comfyui::pins::Kind;
 
     fn version(text: &str) -> Version {
         Version::parse(text).unwrap()
@@ -436,7 +435,10 @@ mod tests {
         use std::sync::Mutex;
 
         use super::*;
-        use crate::testing::{Route, Server, sha256, tar_gz};
+        use crate::{
+            comfyui::pins::Kind,
+            testing::{Route, Server, sha256, tar_gz},
+        };
 
         /// An executable that says `said` to `--version`.
         fn says(said: &str) -> Vec<u8> {

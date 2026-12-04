@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(unix)]
 use crate::comfyui::pins::{Archive, Kind};
 
 /// What the server answers at a path.
@@ -83,7 +84,9 @@ impl Server {
         format!("{}{path}", self.base)
     }
 
-    /// An archive served at `path`, pinned to `body`.
+    /// An archive served at `path`, pinned to `body`: for the tests of the install, which run on
+    /// Unix alone.
+    #[cfg(unix)]
     pub fn archive(&self, path: &str, body: &[u8], kind: Kind) -> Archive {
         Archive {
             url: Box::leak(self.url(path).into_boxed_str()),

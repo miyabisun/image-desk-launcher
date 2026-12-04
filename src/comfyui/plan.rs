@@ -1283,11 +1283,12 @@ mod tests {
             }
         }
         // a path with a quote in it stays one path
-        let odd = Layout::new(PathBuf::from("/data/it's here"), System::Unix);
-        let parsed: serde_norway::Value = serde_norway::from_str(&model_paths(&odd)).unwrap();
+        let odd = PathBuf::from("/data/it's here");
+        let parsed: serde_norway::Value =
+            serde_norway::from_str(&model_paths(&Layout::new(odd.clone(), System::Unix))).unwrap();
         assert_eq!(
             parsed["image-desk"]["base_path"].as_str(),
-            Some("/data/it's here/models")
+            Some(odd.join("models").display().to_string().as_str())
         );
     }
 }
