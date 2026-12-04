@@ -4,11 +4,12 @@
 //! A model is installed when every file it loads is checked, those it can do without as well,
 //! as they are fetched with it. It is drawn with once those it cannot do without are (usable).
 //! Removing a model lets go of its files but those another model needs: one that is usable, that
-//! the user asked for, or that is being fetched.
+//! the user asked for, or that is being fetched. A tool of the catalog is installed, used and
+//! removed as a model is (an [`Entry`] of either).
 
 use std::collections::BTreeSet;
 
-use image_desk_catalog::{Catalog, Model, Role};
+use image_desk_catalog::{Catalog, Entry, Role};
 
 use super::shelf::{Held, Shelf};
 use crate::fetch::Pin;
@@ -56,7 +57,7 @@ pub struct Removal {
 /// The files `model` loads, those it can do without as well, in the order the catalog lists
 /// them.
 #[must_use]
-pub fn wants(catalog: &Catalog, model: &Model) -> Vec<Want> {
+pub fn wants(catalog: &Catalog, model: Entry<'_>) -> Vec<Want> {
     model
         .files
         .iter()
@@ -75,18 +76,18 @@ pub fn wants(catalog: &Catalog, model: &Model) -> Vec<Want> {
 
 /// The bytes of all the files of `model`.
 #[must_use]
-pub fn total(catalog: &Catalog, model: &Model) -> u64 {
+pub fn total(catalog: &Catalog, model: Entry<'_>) -> u64 {
     wants(catalog, model).iter().map(|want| want.size).sum()
 }
 
 /// How `model` stands by what `shelf` holds.
 #[must_use]
-pub fn standing(model: &Model, shelf: &Shelf) -> Standing {
+pub fn standing(model: Entry<'_>, shelf: &Shelf) -> Standing {
     let held =
         |wanted: Held| move |used: &image_desk_catalog::Use| shelf.held(&used.path) == wanted;
     if model.files.iter().all(held(Held::Checked)) {
         Standing::Installed
-    } else if shelf.asked(&model.id) && !model.files.iter().all(held(Held::Missing)) {
+    } else if shelf.asked(model.id) && !model.files.iter().all(held(Held::Missing)) {
         Standing::Partly
     } else {
         Standing::Absent
@@ -95,7 +96,7 @@ pub fn standing(model: &Model, shelf: &Shelf) -> Standing {
 
 /// Whether `model` can be drawn with: every file it cannot do without is checked.
 #[must_use]
-pub fn usable(model: &Model, shelf: &Shelf) -> bool {
+pub fn usable(model: Entry<'_>, shelf: &Shelf) -> bool {
     model
         .missing(|path| shelf.held(path) == Held::Checked)
         .is_empty()
@@ -106,7 +107,7 @@ pub fn usable(model: &Model, shelf: &Shelf) -> bool {
 #[must_use]
 pub fn to_come<'a>(
     catalog: &Catalog,
-    models: impl IntoIterator<Item = &'a Model>,
+    models: impl IntoIterator<Item = Entry<'a>>,
     shelf: &Shelf,
 ) -> u64 {
     let paths: BTreeSet<&str> = models
@@ -129,13 +130,12 @@ pub fn to_come<'a>(
 /// What removing the models `removing` (one, or those of a catalog) lets go and what it leaves,
 /// the models of `busy` (being fetched or waiting to be) needing their files.
 #[must_use]
-pub fn removal(catalog: &Catalog, removing: &[&Model], shelf: &Shelf, busy: &[&str]) -> Removal {
-    let staying: Vec<&Model> = catalog
-        .models
-        .iter()
+pub fn removal(catalog: &Catalog, removing: &[Entry<'_>], shelf: &Shelf, busy: &[&str]) -> Removal {
+    let staying: Vec<Entry<'_>> = catalog
+        .entries()
         .filter(|other| {
             !removing.iter().any(|model| model.id == other.id)
-                && (usable(other, shelf) || shelf.asked(&other.id) || busy.contains(&&*other.id))
+                && (usable(*other, shelf) || shelf.asked(other.id) || busy.contains(&other.id))
         })
         .collect();
     let mut removal = Removal {
@@ -143,14 +143,14 @@ pub fn removal(catalog: &Catalog, removing: &[&Model], shelf: &Shelf, busy: &[&s
         kept: Vec::new(),
     };
     let mut seen = BTreeSet::new();
-    for want in removing.iter().flat_map(|model| wants(catalog, model)) {
+    for want in removing.iter().flat_map(|model| wants(catalog, *model)) {
         if shelf.held(&want.path) == Held::Missing || !seen.insert(want.path.clone()) {
             continue;
         }
         let by: Vec<String> = staying
             .iter()
             .filter(|other| other.files.iter().any(|used| used.path == want.path))
-            .map(|other| other.name.clone())
+            .map(|other| other.name.to_owned())
             .collect();
         if by.is_empty() {
             removal.gone.push(want);
@@ -219,6 +219,7 @@ mod tests {
     const VAE: &str = "vae/vae.safetensors";
     const TAE: &str = "vae_approx/tae.safetensors";
     const LORA: &str = "loras/Sample/style.safetensors";
+    const SR: &str = "diffusion_models/sr.safetensors";
 
     fn shelf(held: &[(&str, Held)], asked: &[&str]) -> Shelf {
         Shelf {
@@ -243,12 +244,46 @@ mod tests {
             .collect()
     }
 
-    fn model<'a>(catalog: &'a Catalog, id: &str) -> &'a Model {
-        catalog.model(id).unwrap()
+    fn model<'a>(catalog: &'a Catalog, id: &str) -> Entry<'a> {
+        catalog.entry(id).unwrap()
     }
 
     fn paths(wants: &[Want]) -> Vec<&str> {
         wants.iter().map(|want| want.path.as_str()).collect()
+    }
+
+    /// `catalog()` with a tool that loads the VAE its models load.
+    fn tooled() -> Catalog {
+        let mut catalog = catalog();
+        let tools = image_desk_catalog::parse(&format!(
+            "files:\n  diffusion_models/sr.safetensors:\n    url: https://example.com/sr\n    sha256: {SUM}\n    size: 700\n    role: model\n  {VAE}:\n    url: https://example.com/{VAE}\n    sha256: {SUM}\n    size: 30\n    role: vae\ntools:\n  - id: sr\n    kind: kandinsky-imagesr\n    name: SR\n    files:\n      - path: diffusion_models/sr.safetensors\n      - path: {VAE}\n"
+        ))
+        .unwrap();
+        catalog.merge(tools).unwrap();
+        catalog
+    }
+
+    #[test]
+    fn a_tool_is_installed_as_a_model_is_and_keeps_the_files_it_shares_with_one() {
+        let catalog = tooled();
+        let sr = model(&catalog, "sr");
+        assert_eq!(paths(&wants(&catalog, sr)), [SR, VAE]);
+        assert_eq!(total(&catalog, sr), 730);
+        let all = shelf(&checked(&[TURBO, TE, VAE, TAE, SR]), &["turbo", "sr"]);
+        assert_eq!(standing(sr, &all), Standing::Installed);
+        assert!(usable(sr, &all));
+        // the model goes, and the VAE the tool loads stays
+        let removal = removal(&catalog, &[model(&catalog, "turbo")], &all, &[]);
+        assert_eq!(paths(&removal.gone), [TURBO, TE, TAE]);
+        let kept: Vec<_> = removal
+            .kept
+            .iter()
+            .map(|(want, by)| (want.path.as_str(), by.clone()))
+            .collect();
+        assert_eq!(kept, [(VAE, vec!["SR".to_owned()])]);
+        // and the tool goes, keeping it for the model
+        let removal = super::removal(&catalog, &[sr], &all, &[]);
+        assert_eq!(paths(&removal.gone), [SR]);
     }
 
     #[test]

@@ -205,7 +205,7 @@ impl Launcher {
             .catalog
             .models
             .iter()
-            .any(|model| crate::models::plan::usable(model, &self.shelf));
+            .any(|model| crate::models::plan::usable(model.into(), &self.shelf));
         board(
             comfyui,
             server,

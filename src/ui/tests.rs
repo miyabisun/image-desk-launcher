@@ -1073,7 +1073,7 @@ fn fetched_already(models: &Path, id: &str) {
 
 /// Puts the files of the model `id` of `catalog` into `models`, as `fetched_already` does.
 fn fetched_already_of(models: &Path, catalog: &image_desk_catalog::Catalog, id: &str) {
-    for want in wants(catalog, catalog.model(id).unwrap()) {
+    for want in wants(catalog, catalog.entry(id).unwrap()) {
         let place = shelf::place(models, &want.path);
         std::fs::create_dir_all(place.parent().unwrap()).unwrap();
         std::fs::write(&place, want.path.as_bytes()).unwrap();
@@ -1143,6 +1143,35 @@ fn the_models_of_the_catalog_are_offered_by_family_with_their_sizes(cx: &mut Tes
         bounds(vcx, &format!("model-{AESTHETIC}")).unwrap(),
     );
     assert!(family.bottom() <= first.top() && first.bottom() <= second.top());
+}
+
+#[gpui::test]
+fn the_tools_of_the_catalog_are_offered_after_the_models_each_with_what_it_does(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let (_, vcx) = open(cx, &places);
+    let heading = "道具（2 倍化・背景の切り抜き）";
+    for name in [
+        heading,
+        "Kandinsky ImageSR 2.0（2 倍化）",
+        "BEN3（背景の切り抜き）",
+    ] {
+        assert!(shows(vcx, name), "{name}");
+    }
+    for tool in built_in().tools {
+        assert!(bounds(vcx, &format!("button-fetch-{}", tool.id)).is_some());
+    }
+    assert!(said_of(
+        vcx,
+        "未導入・合計 464.5 MB・取得に要る空き 464.5 MB"
+    ));
+    let (last_family, tools) = (
+        bounds(vcx, "text:Qwen-Image 2.1（加工）").unwrap(),
+        bounds(vcx, &format!("text:{heading}")).unwrap(),
+    );
+    assert!(last_family.top() < tools.top(), "after the models");
 }
 
 #[gpui::test]

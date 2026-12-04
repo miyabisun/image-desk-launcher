@@ -91,7 +91,7 @@ pub fn join(listed: &[Listed]) -> (Catalog, Vec<Joined>) {
                     None => return why.map_or(Joined::Reading, Joined::Left),
                 },
             };
-            let ids = more.models.iter().map(|model| model.id.clone()).collect();
+            let ids = more.entries().map(|entry| entry.id.to_owned()).collect();
             match (catalog.merge(more), copied) {
                 (Err(why), _) => Joined::Left(Why {
                     short: "ほかのカタログとぶつかります".to_owned(),

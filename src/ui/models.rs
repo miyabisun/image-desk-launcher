@@ -1,5 +1,6 @@
-//! The window's group of the models: those of the catalogs by family, each with how it stands in
-//! the models folder, its size and the room it takes, fetched, stopped and removed one by one;
+//! The window's group of the models: those of the catalogs by family, and then their tools, each
+//! with how it stands in the models folder, its size and the room it takes, fetched, stopped and
+//! removed one by one;
 //! the room left on the drive; and the catalogs added to the built-in one, added by address or
 //! file and removed.
 
@@ -10,7 +11,7 @@ use gpui::{
     PathPromptOptions, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use image_desk_catalog::{Family, Model, Source};
+use image_desk_catalog::{Entry, Family, Operation, Source};
 
 use super::{
     Launcher,
@@ -42,6 +43,17 @@ fn family_name(family: Family) -> &'static str {
         Family::MinimaxH3Image => "MiniMax H3-Image",
         Family::PH3Image => "P-Image-OSS",
         Family::QwenImage21 => "Qwen-Image 2.1",
+    }
+}
+
+/// What is said above the tools of the catalogs.
+const TOOLS_HEADING: &str = "道具（2 倍化・背景の切り抜き）";
+
+/// What a tool is said to do, after its name.
+const fn does(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Upscale => "2 倍化",
+        Operation::Cutout => "背景の切り抜き",
     }
 }
 
@@ -295,14 +307,14 @@ impl Launcher {
     /// is room for it and for them on the drive.
     fn fetch_model(&mut self, id: &str, cx: &mut Context<Self>) {
         self.look_at_models();
-        let Some(model) = self.catalog.model(id) else {
+        let Some(model) = self.catalog.entry(id) else {
             return;
         };
-        let busy: Vec<&Model> = self
+        let busy: Vec<Entry<'_>> = self
             .queue
             .busy_ids()
             .into_iter()
-            .filter_map(|busy| self.catalog.model(busy))
+            .filter_map(|busy| self.catalog.entry(busy))
             .chain([model])
             .collect();
         let need = to_come(&self.catalog, busy, &self.shelf);
@@ -337,7 +349,7 @@ impl Launcher {
 
     /// Fetches the model of `id`, which is its turn.
     fn begin_fetch(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(model) = self.catalog.model(&id) else {
+        let Some(model) = self.catalog.entry(&id) else {
             return;
         };
         let job = Job {
@@ -377,19 +389,19 @@ impl Launcher {
                 let mut next = self.queue.ended(outcome);
                 self.look_at_models();
                 // a model nothing of which came is not asked for any more
-                if let Some(model) = ended.and_then(|id| self.catalog.model(&id))
-                    && self.shelf.asked(&model.id)
+                if let Some(model) = ended.as_deref().and_then(|id| self.catalog.entry(id))
+                    && self.shelf.asked(model.id)
                     && model
                         .files
                         .iter()
                         .all(|used| self.shelf.held(&used.path) == Held::Missing)
                 {
-                    let _ = shelf::unask(&self.models_folder(), &model.id);
+                    let _ = shelf::unask(&self.models_folder(), model.id);
                     self.look_at_models();
                 }
                 // a model whose catalog was let go meanwhile is passed over
                 while let Some(id) = next.take() {
-                    if self.catalog.model(&id).is_some() {
+                    if self.catalog.entry(&id).is_some() {
                         self.begin_fetch(id, cx);
                     } else {
                         next = self.queue.ended(&Outcome::Stopped);
@@ -415,7 +427,7 @@ impl Launcher {
     /// Asks whether to remove the model of `id`, telling what goes and what stays.
     fn ask_remove(&mut self, id: &str, cx: &mut Context<Self>) {
         self.look_at_models();
-        let Some(model) = self.catalog.model(id) else {
+        let Some(model) = self.catalog.entry(id) else {
             return;
         };
         let busy = self.queue.busy_ids();
@@ -519,7 +531,7 @@ impl Launcher {
             .get(index)
             .map(|joined| joined.ids().to_vec())
             .unwrap_or_default();
-        let models: Vec<&Model> = ids.iter().filter_map(|id| self.catalog.model(id)).collect();
+        let models: Vec<Entry<'_>> = ids.iter().filter_map(|id| self.catalog.entry(id)).collect();
         let there = models.iter().any(|model| {
             model
                 .files
@@ -573,20 +585,21 @@ impl Launcher {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let any_there = self.catalog.models.iter().any(|model| {
+        let any_there = self.catalog.entries().any(|model| {
             standing(model, &self.shelf) != crate::models::plan::Standing::Absent
-                || self.queue.busy(&model.id)
+                || self.queue.busy(model.id)
         });
         let free = match &self.free {
             Ok(free) => format!("インストール先の空き {}", amount(*free)),
             Err(why) => format!("インストール先の空きを調べられません: {why}"),
         };
         let families = families_in_order().filter_map(|family| {
-            let models: Vec<&Model> = self
+            let models: Vec<Entry<'_>> = self
                 .catalog
                 .models
                 .iter()
                 .filter(|model| model.family == family)
+                .map(Entry::from)
                 .collect();
             (!models.is_empty()).then(|| {
                 div()
@@ -618,19 +631,42 @@ impl Launcher {
                     .flex_col()
                     .gap(SP_3 + SP_2)
                     .children(families)
+                    .children(self.tools_part(theme, cx))
                     .child(self.catalogs_part(theme, window, cx)),
             )
     }
 
-    /// A model: its name and buttons, how it stands, how far it has come, why it failed, and
-    /// the question before it is removed.
+    /// The tools of the catalogs under their heading, installed as the models are; none when
+    /// the catalogs have none.
+    fn tools_part(&self, theme: &super::Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        (!self.catalog.tools.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(SP_3)
+                .child(subheading(theme, TOOLS_HEADING))
+                .children(
+                    self.catalog
+                        .tools
+                        .iter()
+                        .map(|tool| self.model_item(Entry::from(tool), theme, cx)),
+                )
+        })
+    }
+
+    /// A model or a tool: its name (and what a tool does) and buttons, how it stands, how far it
+    /// has come, why it failed, and the question before it is removed.
     fn model_item(
         &self,
-        model: &Model,
+        model: Entry<'_>,
         theme: &super::Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let id = model.id.clone();
+        let id = model.id.to_owned();
+        let name = match model.tool {
+            Some(kind) => format!("{}（{}）", model.name, does(kind.operation())),
+            None => model.name.to_owned(),
+        };
         let standing = standing(model, &self.shelf);
         let state = self.queue.state(&id, standing);
         let detail = self.queue.detail(
@@ -669,7 +705,7 @@ impl Launcher {
             .removing
             .as_ref()
             .filter(|asked| asked.id == id)
-            .map(|asked| self.confirm_remove(model, asked, theme, cx));
+            .map(|asked| self.confirm_remove(&name, asked, theme, cx));
         div()
             .id(SharedString::from(format!("model-{id}")))
             .debug_selector({
@@ -677,7 +713,7 @@ impl Launcher {
                 move || format!("model-{id}")
             })
             .role(Role::Group)
-            .aria_label(format!("{}: {line}", model.name))
+            .aria_label(format!("{name}: {line}"))
             .flex()
             .flex_col()
             .gap(SP_1)
@@ -688,7 +724,7 @@ impl Launcher {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .line_height(gpui::relative(1.5))
-                            .child(text(model.name.clone())),
+                            .child(text(name.clone())),
                     )
                     .child(row().child(fetch).child(stop).child(remove)),
             )
@@ -758,7 +794,7 @@ impl Launcher {
     /// two answers.
     fn confirm_remove(
         &self,
-        model: &Model,
+        name: &str,
         asked: &Removing,
         theme: &super::Theme,
         cx: &mut Context<Self>,
@@ -780,7 +816,7 @@ impl Launcher {
             theme,
             "confirm-remove",
             "モデルの削除の確認",
-            format!("{} を削除しますか？", model.name),
+            format!("{name} を削除しますか？"),
             &asked.removal,
         )
         .child(answers)
