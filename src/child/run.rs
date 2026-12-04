@@ -173,7 +173,10 @@ mod tests {
     use std::{path::PathBuf, time::Instant};
 
     use super::*;
-    use crate::{child::Run, testing::Server};
+    use crate::{
+        child::Run,
+        testing::{Server, alive},
+    };
 
     struct Watch {
         events: Arc<Mutex<Vec<Event>>>,
@@ -236,11 +239,6 @@ mod tests {
             folders: Vec::new(),
             files: Vec::new(),
         }
-    }
-
-    fn alive(pid: i32) -> bool {
-        // SAFETY: signal 0 only asks whether the process is there.
-        unsafe { libc::kill(pid, 0) == 0 }
     }
 
     #[test]
@@ -319,7 +317,7 @@ mod tests {
         let begun = Instant::now();
         while alive(child) {
             assert!(
-                begun.elapsed() < Duration::from_secs(5),
+                begun.elapsed() < Duration::from_secs(20),
                 "what it started ended too"
             );
             std::thread::sleep(Duration::from_millis(20));

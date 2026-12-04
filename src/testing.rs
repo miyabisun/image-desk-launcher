@@ -1,6 +1,6 @@
 //! A web server on this machine for the tests: it serves what it is given at each path, a range
 //! of it when asked, a redirect, a refusal or a body it cuts off, answers 404 for others, and
-//! writes down what is asked of it.
+//! writes down what is asked of it. And whether a process the tests started is still there.
 
 use std::{
     collections::HashMap,
@@ -233,4 +233,36 @@ pub fn tar_gz(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
         builder.append_data(&mut header, path, *content).unwrap();
     }
     builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// Whether the process `pid` runs: one that has ended is not, though its parent has not reaped
+/// it yet (a zombie, which a busy machine may leave a while).
+#[cfg(unix)]
+pub fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
+    }
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map_or(true, |stat| state(&stat) != Some('Z'))
+}
+
+/// The state of a process in its line of `/proc/<pid>/stat`: the letter after its name, which
+/// is in parentheses and may hold any.
+fn state(stat: &str) -> Option<char> {
+    let (_, after) = stat.rsplit_once(')')?;
+    after.trim_start().chars().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_state_of_a_process_follows_its_name_whatever_the_name_holds() {
+        assert_eq!(state("1234 (sleep) S 1 1234 1234 0 -1"), Some('S'));
+        assert_eq!(state("77 (a) b (Z) c) Z 1 77"), Some('Z'));
+        assert_eq!(state("garbled"), None);
+        assert_eq!(state("5 (x)"), None);
+    }
 }

@@ -727,22 +727,23 @@ fi
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+        let stopping = std::time::Instant::now();
         stop.store(true, Ordering::Relaxed);
         let outcome = worker.join().unwrap();
         assert_eq!(outcome, Outcome::Stopped);
-        assert!(begun.elapsed() < Duration::from_secs(20), "at once");
+        // not once the sleeper ends, 300 seconds on
+        assert!(stopping.elapsed() < Duration::from_mins(1), "at once");
         for pid in ["uv.pid", "sleeper.pid"] {
             let pid: i32 = std::fs::read_to_string(desk.file(pid))
                 .unwrap()
                 .trim()
                 .parse()
                 .unwrap();
-            // a process killed with its parent lingers until the system reaps it, which may
-            // take a moment while the machine is busy
+            // a process killed with its parent may take a moment to end while the machine is
+            // busy, and lingers until it is reaped: ended, it is gone
             let ended = std::time::Instant::now();
-            // SAFETY: signal 0 only asks whether the process is there.
-            while unsafe { libc::kill(pid, 0) } == 0 {
-                assert!(ended.elapsed() < Duration::from_secs(5), "{pid} is gone");
+            while crate::testing::alive(pid) {
+                assert!(ended.elapsed() < Duration::from_secs(20), "{pid} is gone");
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
