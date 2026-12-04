@@ -162,6 +162,7 @@ mod tests {
                 manage_models: false,
                 tag_sources: Some("mirror/tags.yaml".to_owned()),
                 comfyui_models: Some(MODELS.to_owned()),
+                llm: None,
             })
         );
     }
