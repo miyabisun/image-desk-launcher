@@ -1,0 +1,142 @@
+name: Windows
+
+# Run by hand alone (workflow_dispatch): it gates no push and no release. It tries on Windows what
+# the local checks on Linux cannot reach: the tests, the server installed from image-desk's latest
+# release into an empty folder with the calls of the launcher's update (examples/update.rs), and
+# the launcher built as it is released, started with this user's folders in a temporary place,
+# then updated to its latest release while it runs (the running executable put aside, the new one
+# put in its place, the one put aside removed by the new one once the old has ended). The picture
+# of the screen with the launcher open is kept as the artifact `launcher-screen` for a week.
+# Formatting, linting and the tests are still run locally before every commit.
+# The external actions are pinned to their commits (their versions in a comment beside).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Fetching crates.io's index over HTTP/2 fails at times on Windows runners: one request at a
+# time, retried.
+env:
+  CARGO_HTTP_MULTIPLEXING: false
+  CARGO_NET_RETRY: 10
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@3cfd829add0beb9cf7406e52147d74ad3db19d01 # 1.96.0
+
+      # Kept when a check fails too, so that the run after a fix builds little.
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      - name: Run the tests
+        run: cargo test --locked --no-fail-fast
+
+      - name: Build the launcher as it is released
+        id: build
+        if: ${{ !cancelled() }}
+        run: cargo build --locked --release
+
+      - name: Install the server of image-desk's latest release into an empty folder
+        id: install
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $desk = Join-Path $env:RUNNER_TEMP desk
+          $tag = gh release view --repo miyabi-sunny-side/image-desk --json tagName --jq .tagName
+          cargo build --locked --example update
+          # this user's folders of the desk, apart from the runner's
+          $env:APPDATA = "$desk\roaming"
+          $env:LOCALAPPDATA = "$desk\local"
+          $env:USERPROFILE = "$desk\profile"
+          target\debug\examples\update.exe "$desk\app"
+          $said = & "$desk\app\image-desk.exe" --version
+          Write-Output "image-desk.exe --version: $said (the latest release: $tag)"
+          if ($said -ne "image-desk $($tag.TrimStart('v'))") {
+            throw "the server installed is not of the latest release $tag"
+          }
+
+      - name: Start the launcher and update it while it runs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.install.outcome == 'success' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $desk = Join-Path $env:RUNNER_TEMP desk
+          $exe = "$desk\app\image-desk-launcher.exe"
+          $log = "$desk\local\image-desk\launcher.log"
+          $built = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $released = (gh release view --repo miyabisun/image-desk-launcher --json tagName --jq .tagName).TrimStart('v')
+          $env:APPDATA = "$desk\roaming"
+          $env:LOCALAPPDATA = "$desk\local"
+          $env:USERPROFILE = "$desk\profile"
+          # the lines of the log after the first `since` hold each of `wants`, and no panic
+          function Assert-Logged([int] $since, [string[]] $wants) {
+            $lines = @(Get-Content $log | Select-Object -Skip $since)
+            foreach ($want in $wants) {
+              if (-not ($lines | Where-Object { $_.Contains($want) })) { throw "the log lacks: $want" }
+            }
+            if ($lines | Where-Object { $_.Contains('panic') }) { throw 'the launcher panicked' }
+          }
+
+          Copy-Item target\release\image-desk-launcher.exe $exe
+          $old = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 40
+          Get-Content $log
+          if ($old.HasExited) { throw "the launcher ended, with exit code $($old.ExitCode)" }
+          # it mended the record of the install before, and asked the server its version
+          Assert-Logged 0 "image-desk-launcher $built starts", 'the update before: Finished', 'the server beside the launcher: Version'
+          try {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+            New-Item -ItemType Directory -Force "$desk\screen" | Out-Null
+            $picture.Save("$desk\screen\launcher.png")
+          } catch {
+            Write-Output "::warning title=Screen::The screen cannot be pictured: $_"
+          }
+
+          # an update from a launcher older than every release takes the launcher's latest
+          target\debug\examples\update.exe "$desk\app" 0.0.0
+          $said = & $exe --version
+          Write-Output "image-desk-launcher.exe --version: $said (the latest release: v$released)"
+          if ($said -ne "image-desk-launcher $released") { throw "the launcher in place is not of the latest release" }
+          if (-not (Test-Path "$exe.old")) { throw 'the launcher before is not put aside' }
+          if ($old.HasExited) { throw 'the launcher put aside ended' }
+
+          # the new launcher starts while the one before ends, as after an update
+          $since = @(Get-Content $log).Count
+          $new = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 5
+          Stop-Process -Id $old.Id
+          $until = (Get-Date).AddSeconds(40)
+          while ((Test-Path "$exe.old") -and (Get-Date) -lt $until) { Start-Sleep -Seconds 1 }
+          Get-Content $log | Select-Object -Skip $since
+          if ($new.HasExited) { throw "the new launcher ended, with exit code $($new.ExitCode)" }
+          if (Test-Path "$exe.old") { throw 'the launcher put aside is left' }
+          Assert-Logged $since "image-desk-launcher $released starts", 'the update before: Finished(Record { from: "0.0.0"'
+          Stop-Process -Id $new.Id
+
+      - name: Keep the picture of the screen
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: launcher-screen
+          path: ${{ runner.temp }}/desk/screen
+          if-no-files-found: ignore
+          retention-days: 7
