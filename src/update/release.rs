@@ -1,5 +1,5 @@
-//! The releases of image-desk on GitHub, as the launcher looks at them: which is the latest,
-//! whether it is newer than the launcher, and which of its files this system takes.
+//! The releases of the launcher on GitHub, each holding the launcher and the server: which is
+//! the latest, whether it is newer than the launcher, and which of its files this system takes.
 //!
 //! The latest release is told by where the repository's `/releases/latest` page sends to
 //! (`/releases/tag/v0.3.0`), not by GitHub's API: the API answers 60 requests an hour without a
@@ -14,7 +14,7 @@ use semver::Version;
 use crate::comfyui::pins::Kind;
 
 /// The repository the releases are published in.
-pub const REPOSITORY: &str = "https://github.com/miyabi-sunny-side/image-desk";
+pub const REPOSITORY: &str = "https://github.com/miyabisun/image-desk-launcher";
 
 /// The variable of the environment that names another place to look for releases, laid out as
 /// the repository's web pages are: for tests and for trying an update made on this machine, in a
@@ -104,20 +104,20 @@ pub struct Asset {
     pub launcher: &'static str,
 }
 
-/// The archive of a release that `os` takes, if a release has one for it. The Linux archive of
-/// the releases holds the server alone; the launcher takes it all the same, and says so once it
-/// finds no launcher in it.
+/// The archive of a release that `os` takes, with the launcher and the server in it. The releases
+/// publish the Windows archive alone; the Linux one is named for a launcher built to try the desk
+/// out, which looks for it where `FROM` names and finds none in the repository.
 #[must_use]
 pub fn asset(os: Os) -> Option<Asset> {
     match os {
         Os::Windows => Some(Asset {
-            name: "image-desk-windows-x86_64.zip",
+            name: "image-desk-launcher-windows-x86_64.zip",
             kind: Kind::Zip,
             server: "image-desk.exe",
             launcher: "image-desk-launcher.exe",
         }),
         Os::Linux => Some(Asset {
-            name: "image-desk-linux-x86_64.tar.gz",
+            name: "image-desk-launcher-linux-x86_64.tar.gz",
             kind: Kind::TarGz,
             server: "image-desk",
             launcher: "image-desk-launcher",
@@ -187,28 +187,29 @@ mod tests {
     fn the_latest_version_is_the_tag_of_the_page_the_latest_release_sends_to() {
         let tag = |location: &str| tag_of(REPOSITORY, location);
         assert_eq!(
-            tag("https://github.com/miyabi-sunny-side/image-desk/releases/tag/v0.2.0"),
+            tag("https://github.com/miyabisun/image-desk-launcher/releases/tag/v0.2.0"),
             Some(version("0.2.0"))
         );
         assert_eq!(
-            tag("/miyabi-sunny-side/image-desk/releases/tag/v1.10.3"),
+            tag("/miyabisun/image-desk-launcher/releases/tag/v1.10.3"),
             Some(version("1.10.3")),
             "a path on the same server"
         );
         assert_eq!(
-            tag("https://github.com/miyabi-sunny-side/image-desk/releases/tag/v0.3.0-rc.1"),
+            tag("https://github.com/miyabisun/image-desk-launcher/releases/tag/v0.3.0-rc.1"),
             Some(version("0.3.0-rc.1"))
         );
         for none in [
-            "https://github.com/miyabi-sunny-side/image-desk/releases",
-            "https://github.com/miyabi-sunny-side/image-desk/releases/latest",
-            "https://github.com/miyabi-sunny-side/image-desk/releases/tag/",
-            "https://github.com/miyabi-sunny-side/image-desk/releases/tag/nightly",
-            "https://github.com/miyabi-sunny-side/image-desk/releases/tag/0.2.0",
-            "https://github.com/miyabi-sunny-side/image-desk/releases/tag/v0.2",
-            "https://github.com/miyabi-sunny-side/image-desk/releases/tag/v0.2.0/more",
+            "https://github.com/miyabisun/image-desk-launcher/releases",
+            "https://github.com/miyabisun/image-desk-launcher/releases/latest",
+            "https://github.com/miyabisun/image-desk-launcher/releases/tag/",
+            "https://github.com/miyabisun/image-desk-launcher/releases/tag/nightly",
+            "https://github.com/miyabisun/image-desk-launcher/releases/tag/0.2.0",
+            "https://github.com/miyabisun/image-desk-launcher/releases/tag/v0.2",
+            "https://github.com/miyabisun/image-desk-launcher/releases/tag/v0.2.0/more",
             "https://github.com/someone/else/releases/tag/v9.0.0",
-            "https://example.com/miyabi-sunny-side/image-desk/releases/tag/v9.0.0",
+            "https://github.com/miyabi-sunny-side/image-desk/releases/tag/v9.0.0",
+            "https://example.com/miyabisun/image-desk-launcher/releases/tag/v9.0.0",
         ] {
             assert_eq!(tag(none), None, "{none}");
         }
@@ -245,7 +246,7 @@ mod tests {
         assert_eq!(
             (windows.name, windows.kind, windows.server, windows.launcher),
             (
-                "image-desk-windows-x86_64.zip",
+                "image-desk-launcher-windows-x86_64.zip",
                 Kind::Zip,
                 "image-desk.exe",
                 "image-desk-launcher.exe"
@@ -255,7 +256,7 @@ mod tests {
         assert_eq!(
             (linux.name, linux.kind, linux.server, linux.launcher),
             (
-                "image-desk-linux-x86_64.tar.gz",
+                "image-desk-launcher-linux-x86_64.tar.gz",
                 Kind::TarGz,
                 "image-desk",
                 "image-desk-launcher"
@@ -267,14 +268,11 @@ mod tests {
     #[test]
     fn the_files_of_a_release_lie_under_its_tag() {
         let asset = asset(Os::Windows).unwrap();
+        let archive =
+            format!("{REPOSITORY}/releases/download/v0.3.0/image-desk-launcher-windows-x86_64.zip");
         assert_eq!(
             files(REPOSITORY, &version("0.3.0"), &asset),
-            (
-                format!("{REPOSITORY}/releases/download/v0.3.0/image-desk-windows-x86_64.zip"),
-                format!(
-                    "{REPOSITORY}/releases/download/v0.3.0/image-desk-windows-x86_64.zip.sha256"
-                )
-            )
+            (archive.clone(), format!("{archive}.sha256"))
         );
     }
 
@@ -282,7 +280,7 @@ mod tests {
     fn the_sha256_published_is_the_first_word_for_the_archive_named() {
         // SHA-256 of "abc"
         let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        let name = "image-desk-windows-x86_64.zip";
+        let name = "image-desk-launcher-windows-x86_64.zip";
         assert_eq!(
             published(&format!("{hash}  {name}\n"), name).as_deref(),
             Some(hash)
@@ -294,7 +292,7 @@ mod tests {
         assert_eq!(published(&hash.to_uppercase(), name).as_deref(), Some(hash));
         for none in [
             String::new(),
-            format!("{hash}  image-desk-linux-x86_64.tar.gz"),
+            format!("{hash}  image-desk-launcher-linux-x86_64.tar.gz"),
             hash[1..].to_owned(),
             format!("{}g", &hash[1..]),
             "<!DOCTYPE html>".to_owned(),

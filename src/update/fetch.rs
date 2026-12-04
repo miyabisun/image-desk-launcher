@@ -1,8 +1,8 @@
 //! Looking up the latest release, and taking the archive of one: fetched and checked against
 //! the SHA-256 published beside it (going on from what came before, and asked again by itself
 //! while it is cut off), its server and launcher unpacked beside the running ones, and each
-//! asked its version, so that neither a broken archive nor one of another version takes their
-//! place.
+//! asked its version, so that neither a broken archive nor a launcher of another version takes
+//! their place.
 
 use std::{
     path::{Path, PathBuf},
@@ -81,14 +81,14 @@ pub struct Job {
     pub staged: PathBuf,
 }
 
-/// Fetches the archive of `job`, checks it, and unpacks its server and launcher, each of the
+/// Fetches the archive of `job`, checks it, and unpacks its server and its launcher of the
 /// version of the release, telling `tell` how it goes on; `wait` waits before a fetch cut off
 /// is asked again, and says whether it ran its course. The archive is let go once unpacked.
 ///
 /// # Errors
 ///
 /// When it is stopped, or it fails: the archive or its SHA-256 cannot be fetched, does not check,
-/// lacks an executable, or holds another version.
+/// lacks an executable, or holds a launcher of another version or a server that names none.
 pub fn stage(
     job: &Job,
     stop: &AtomicBool,
@@ -170,16 +170,14 @@ fn size_of(url: &str) -> Result<u64, Halt> {
 }
 
 /// Unpacks the server and the launcher of the archive at `archive` beside the running ones,
-/// and asks each its version.
+/// and asks each its version: the launcher is of the release's, and the server, built from the
+/// commit of image-desk the release takes, of a version of its own.
 fn unpack_checked(job: &Job, archive: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&job.staged);
     let asset = &job.asset;
-    let both = [
-        (asset.server, "image-desk", "サーバー"),
-        (asset.launcher, "image-desk-launcher", "ランチャー"),
-    ];
+    let both = [(asset.server, "サーバー"), (asset.launcher, "ランチャー")];
     // both are there before either is asked its version
-    for (name, _, what) in both {
+    for (name, what) in both {
         unpack(archive, asset.kind, Pick::File(name), &job.staged).map_err(|why| {
             tracing::warn!("{why}");
             if why.ends_with(&format!("{name} がありません")) {
@@ -192,14 +190,23 @@ fn unpack_checked(job: &Job, archive: &Path) -> Result<(), String> {
             }
         })?;
     }
-    for (name, package, _) in both {
-        let said = version_of(&job.staged.join(name))?;
-        let want = format!("{package} {}", job.version);
-        if said != want {
-            return Err(format!("成果物の版が合いません: {said:?}（{want} のはず）"));
-        }
+    let server = version_of(&job.staged.join(asset.server))?;
+    if version_said(&server, "image-desk").is_none() {
+        return Err(format!("成果物のサーバーが版を答えません: {server:?}"));
+    }
+    let launcher = version_of(&job.staged.join(asset.launcher))?;
+    let want = format!("image-desk-launcher {}", job.version);
+    if launcher != want {
+        return Err(format!(
+            "成果物の版が合いません: {launcher:?}（{want} のはず）"
+        ));
     }
     Ok(())
+}
+
+/// The version in `said`, what `package` answers to `--version` (`image-desk 0.3.0`).
+fn version_said(said: &str, package: &str) -> Option<Version> {
+    Version::parse(said.strip_prefix(package)?.strip_prefix(' ')?).ok()
 }
 
 /// The version `program` says it is (`image-desk 0.3.0`), run with `--version`.
@@ -300,7 +307,8 @@ mod tests {
     fn a_release_that_checks_is_unpacked_beside_the_running_files() {
         let archive = tar_gz(&[
             ("LICENSE", b"license", 0o644),
-            ("image-desk", &says("image-desk", "0.3.0"), 0o755),
+            // the server of the commit of image-desk the release takes, of a version of its own
+            ("image-desk", &says("image-desk", "0.1.3"), 0o755),
             (
                 "image-desk-launcher",
                 &says("image-desk-launcher", "0.3.0"),
@@ -340,15 +348,22 @@ mod tests {
     fn an_archive_without_the_launcher_or_of_another_version_is_not_taken() {
         for (files, said) in [
             (
-                vec![("image-desk", says("image-desk", "0.2.9"))],
+                vec![("image-desk", says("image-desk", "0.1.3"))],
                 "ランチャーが入っていません",
             ),
             (
                 vec![
-                    ("image-desk", says("image-desk", "0.2.9")),
+                    ("image-desk", says("image-desk", "0.1.3")),
+                    ("image-desk-launcher", says("image-desk-launcher", "0.2.9")),
+                ],
+                "image-desk-launcher 0.2.9",
+            ),
+            (
+                vec![
+                    ("image-desk", b"#!/bin/sh\necho 'something else'\n".to_vec()),
                     ("image-desk-launcher", says("image-desk-launcher", "0.3.0")),
                 ],
-                "image-desk 0.2.9",
+                "サーバーが版を答えません",
             ),
         ] {
             let entries: Vec<(&str, &[u8], u32)> = files

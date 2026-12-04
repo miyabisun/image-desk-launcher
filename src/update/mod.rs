@@ -1,4 +1,4 @@
-//! Updating the launcher and the server together from the releases of image-desk: which release
+//! Updating the launcher and the server together from the launcher's releases: which release
 //! is the latest and what of it this system takes (`release`), and how the files take the place
 //! of the running ones, step by step with a record kept so that an update cut off is put back or
 //! finished at the next start (`swap`).
