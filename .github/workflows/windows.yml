@@ -1,13 +1,13 @@
 name: Windows
 
 # Run by hand alone (workflow_dispatch): it gates no push and no release. It tries on Windows what
-# the local checks on Linux cannot reach: the tests, the server installed from image-desk's latest
-# release into an empty folder with the calls of the launcher's update (examples/update.rs), and
-# the launcher built as it is released, started with this user's folders in a temporary place,
-# then updated to its latest release while it runs (the running executable put aside, the new one
-# put in its place, the one put aside removed by the new one once the old has ended). Pictures of
-# its window, as it first opens and after the update, are kept as the artifact `launcher-window`
-# for a week.
+# the local checks on Linux cannot reach: the lint and the tests of the code as Windows builds it
+# (with the code for Windows alone), the server installed from image-desk's latest release into
+# an empty folder with the calls of the launcher's update (examples/update.rs), and the launcher
+# built as it is released, started with this user's folders in a temporary place, then updated to
+# its latest release while it runs (the running executable put aside, the new one put in its
+# place, the one put aside removed by the new one once the old has ended). Pictures of its window,
+# as it first opens and after the update, are kept as the artifact `launcher-window` for a week.
 # Formatting, linting and the tests are still run locally before every commit.
 # The external actions are pinned to their commits (their versions in a comment beside).
 
@@ -40,7 +40,11 @@ jobs:
         with:
           cache-on-failure: true
 
+      - name: Lint the code as Windows builds it
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
       - name: Run the tests
+        if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast
 
       - name: Build the launcher as it is released
