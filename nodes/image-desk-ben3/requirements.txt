@@ -1,0 +1,5 @@
+# What the node needs beyond ComfyUI's own packages (torch, numpy).
+# DINOv3ViTModel, which BEN3's encoder is built of, came with transformers 4.56.0.
+transformers>=4.56.0
+# cv2, without the windowing libraries a desktop build loads.
+opencv-python-headless>=4.8

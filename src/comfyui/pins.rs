@@ -55,10 +55,83 @@ pub struct Uv {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Node {
     pub name: &'static str,
-    pub archive: Archive,
+    pub origin: Origin,
     /// Whether it needs packages (its `requirements.txt`), which the lock of the packages takes
     /// in; one that needs none takes no part in the lock, nor is the environment changed for it.
     pub requirements: bool,
+}
+
+/// Where a custom node comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Its publisher's archive, at a commit.
+    Fetched(Archive),
+    /// The launcher itself, which carries its files (`nodes/<name>/` of the launcher's crate):
+    /// always of the launcher's version, and fetched from nowhere.
+    Carried(&'static [Carried]),
+}
+
+/// A file of a node the launcher carries: its name in the node's folder, and what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    pub name: &'static str,
+    pub text: &'static str,
+}
+
+impl Origin {
+    /// What a mark names it by: the archive's checksum, or that of the files carried.
+    #[must_use]
+    pub fn checksum(&self) -> String {
+        match self {
+            Self::Fetched(archive) => archive.sha256.to_owned(),
+            Self::Carried(files) => carried_checksum(files),
+        }
+    }
+}
+
+impl Node {
+    /// What a carried node lists in its `requirements.txt`; none for a node fetched, whose
+    /// archive holds its own.
+    #[must_use]
+    pub fn requirements_text(&self) -> Option<&'static str> {
+        match self.origin {
+            Origin::Fetched(_) => None,
+            Origin::Carried(files) => files
+                .iter()
+                .find(|file| file.name == "requirements.txt")
+                .map(|file| file.text),
+        }
+    }
+
+    /// What the lock of the packages names it by: the archive it takes the requirements from,
+    /// or the requirements a carried node lists, so that the lock stands while its code alone
+    /// changes.
+    #[must_use]
+    pub fn lock_checksum(&self) -> String {
+        match (self.origin, self.requirements_text()) {
+            (Origin::Carried(_), Some(text)) => carried_checksum(&[Carried {
+                name: "requirements.txt",
+                text,
+            }]),
+            (origin, _) => origin.checksum(),
+        }
+    }
+}
+
+/// The SHA-256 of carried files, of their names and what they hold, the same on every system:
+/// Git on Windows may check a file out with its lines ended by CR LF.
+#[must_use]
+pub fn carried_checksum(files: &[Carried]) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    let mut hash = Sha256::new();
+    for file in files {
+        hash.update(file.name.as_bytes());
+        hash.update([0]);
+        hash.update(file.text.replace('\r', "").as_bytes());
+        hash.update([0]);
+    }
+    crate::fetch::hex(&hash.finalize())
 }
 
 /// Everything an install is made of.
@@ -128,28 +201,73 @@ pub const PINS: Pins = Pins {
 /// The custom nodes the graphs of image-desk use: ComfyUI-GGUF loads a model or a text encoder
 /// kept as GGUF (`UnetLoaderGGUF`, `CLIPLoaderGGUF`); Inpaint Crop and Stitch crops a picture
 /// round its mask to be drawn again and puts it back (`InpaintCropImproved`,
-/// `InpaintStitchImproved`), the commit agent-hub's ComfyUI has. Pure Python: nothing is
-/// compiled, and the second needs no package beyond ComfyUI's.
-const NODES: [Node; 2] = [
+/// `InpaintStitchImproved`); KSR-Unofficial runs Kandinsky `ImageSR` 2.0, the tool that makes a
+/// picture twice as large (`KandinskySRModelLoader`, `KandinskySRUpscale`), each at the commit
+/// agent-hub's ComfyUI has; and image-desk's own node of BEN3, the tool that takes a picture's
+/// background out (`BEN3RemoveBackground`), carried in the launcher. Pure Python: nothing is
+/// compiled. Inpaint Crop and Stitch and KSR-Unofficial need no package beyond ComfyUI's
+/// (KSR-Unofficial's `pyproject.toml` lists none, and its README says so); the node of BEN3
+/// needs transformers' `DINOv3ViTModel` and `OpenCV`.
+const NODES: [Node; 4] = [
     Node {
         name: "ComfyUI-GGUF",
-        archive: Archive {
+        origin: Origin::Fetched(Archive {
             url: "https://github.com/molbal/ComfyUI-GGUF/archive/61843db580f8549a85b0a1ed850d550079fadfee.zip",
             sha256: "ebe122a26e410015126cc8b42fd63edb7bb37d5c5f2c31527210c10e5b2c1549",
             size: 970_184,
             kind: Kind::Zip,
-        },
+        }),
         requirements: true,
     },
     Node {
         name: "ComfyUI-Inpaint-CropAndStitch",
-        archive: Archive {
+        origin: Origin::Fetched(Archive {
             url: "https://github.com/lquesada/ComfyUI-Inpaint-CropAndStitch/archive/6005efc02f7745649118edd89cdd084c2b9bd3ae.zip",
             sha256: "eb85ab14b454b66877d97b7c32462cda5f987a702baeb851fd2f82742cbc929b",
             size: 12_507_790,
             kind: Kind::Zip,
-        },
+        }),
         requirements: false,
+    },
+    Node {
+        name: "ComfyUI-KSR-Unofficial",
+        origin: Origin::Fetched(Archive {
+            url: "https://github.com/the-aSak/ComfyUI-KSR-Unofficial/archive/d4d6038c91edf41ce6785ab36b848fe557d4c55e.zip",
+            sha256: "7bd90e30ecfe57372daeaabbfb21c6e7c7f8368007971abece0ce358f3a045e6",
+            size: 2_263_583,
+            kind: Kind::Zip,
+        }),
+        requirements: false,
+    },
+    Node {
+        name: "image-desk-ben3",
+        origin: Origin::Carried(&BEN3),
+        requirements: true,
+    },
+];
+
+/// The files of image-desk's node of BEN3, as ComfyUI loads them, with what it needs and its
+/// notice; its tests stay in the crate.
+const BEN3: [Carried; 5] = [
+    Carried {
+        name: "__init__.py",
+        text: include_str!("../../nodes/image-desk-ben3/__init__.py"),
+    },
+    Carried {
+        name: "compat.py",
+        text: include_str!("../../nodes/image-desk-ben3/compat.py"),
+    },
+    Carried {
+        name: "model.py",
+        text: include_str!("../../nodes/image-desk-ben3/model.py"),
+    },
+    Carried {
+        name: "requirements.txt",
+        text: include_str!("../../nodes/image-desk-ben3/requirements.txt"),
+    },
+    Carried {
+        name: "LICENSE",
+        text: include_str!("../../nodes/image-desk-ben3/LICENSE"),
     },
 ];
 
@@ -203,7 +321,12 @@ impl Pins {
             self.comfyui_version, self.comfyui.sha256
         );
         for node in self.nodes.iter().filter(|node| node.requirements) {
-            let _ = writeln!(from, "# and {} (sha256 {})", node.name, node.archive.sha256);
+            let _ = writeln!(
+                from,
+                "# and {} (sha256 {})",
+                node.name,
+                node.lock_checksum()
+            );
         }
         format!(
             "# The packages ComfyUI and its custom nodes need but PyTorch, locked for every system\n\
@@ -242,10 +365,71 @@ mod tests {
     }
 
     #[test]
+    fn a_node_carried_in_the_launcher_is_known_by_its_files_alike_on_every_system() {
+        let one = [Carried {
+            name: "__init__.py",
+            text: "a = 1\nb = 2\n",
+        }];
+        let checksum = carried_checksum(&one);
+        assert_eq!(checksum.len(), 64);
+        let changed = [Carried {
+            name: "__init__.py",
+            text: "a = 1\nb = 3\n",
+        }];
+        assert_ne!(carried_checksum(&changed), checksum);
+        let renamed = [Carried {
+            name: "nodes.py",
+            ..one[0]
+        }];
+        assert_ne!(carried_checksum(&renamed), checksum);
+        // as Git on Windows may check it out, each line ended by CR LF
+        let windows = [Carried {
+            name: "__init__.py",
+            text: "a = 1\r\nb = 2\r\n",
+        }];
+        assert_eq!(carried_checksum(&windows), checksum);
+    }
+
+    #[test]
+    fn a_carried_node_takes_part_in_the_lock_by_its_requirements_alone() {
+        let ben3 = PINS
+            .nodes
+            .iter()
+            .find(|node| node.name == "image-desk-ben3")
+            .expect("the node of the cutout is carried");
+        assert!(matches!(ben3.origin, Origin::Carried(_)) && ben3.requirements);
+        let requirements = ben3.requirements_text().expect("it lists what it needs");
+        assert!(PINS.packages_lock_header().contains(&format!(
+            "# and image-desk-ben3 (sha256 {})",
+            carried_checksum(&[Carried {
+                name: "requirements.txt",
+                text: requirements
+            }])
+        )));
+        // what it needs is locked
+        for line in requirements.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let name = line
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                .next()
+                .unwrap_or(line);
+            assert!(
+                PINS.packages_lock.contains(&format!("\n{name}==")),
+                "{name} is locked"
+            );
+        }
+    }
+
+    #[test]
     fn every_archive_is_pinned_by_its_checksum_and_size() {
         let archives = [PINS.uv_windows.archive, PINS.uv_linux.archive, PINS.comfyui]
             .into_iter()
-            .chain(PINS.nodes.iter().map(|node| node.archive));
+            .chain(PINS.nodes.iter().filter_map(|node| match node.origin {
+                Origin::Fetched(archive) => Some(archive),
+                Origin::Carried(_) => None,
+            }));
         for archive in archives {
             assert!(archive.url.starts_with("https://"), "{}", archive.url);
             assert_eq!(archive.sha256.len(), 64, "{}", archive.url);

@@ -100,6 +100,7 @@ pub fn install(
                             unpack(&file, archive.kind, *pick, into).map_err(Halt::Failed)
                         })
                 }
+                Work::Write { files } => written(files).map_err(Halt::Failed),
                 Work::Uv { args, files } => written(files).map_err(Halt::Failed).and_then(|()| {
                     run(&layout.run_uv(args), stop, &mut |line| {
                         note(&line);
@@ -638,6 +639,40 @@ fi
             events.contains(&Event::Log("torch==2.14.1+cu130".to_owned())),
             "{events:?}"
         );
+    }
+
+    #[test]
+    fn a_node_the_launcher_carries_is_written_whole_into_its_folder_and_marked() {
+        let mut desk = desk(&[]);
+        let folder = desk.layout.custom_node("carried");
+        desk.plan.stages.push(Stage {
+            id: "carried",
+            label: "carried の配置".to_owned(),
+            pin: "carried test".to_owned(),
+            after: &["comfyui"],
+            clears: Some(folder.clone()),
+            work: Work::Write {
+                files: vec![
+                    (folder.join("__init__.py"), "NODE_CLASS_MAPPINGS = {}\n"),
+                    (folder.join("LICENSE"), "MIT\n"),
+                ],
+            },
+        });
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("left-from-before.py"), "").unwrap();
+        let (outcome, events) = desk.install();
+        assert_eq!(outcome, Outcome::Done);
+        assert_eq!(stages(&events), [0, 1, 2]);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("__init__.py")).unwrap(),
+            "NODE_CLASS_MAPPINGS = {}\n"
+        );
+        assert!(folder.join("LICENSE").is_file());
+        assert!(
+            !folder.join("left-from-before.py").exists(),
+            "written whole"
+        );
+        assert!(desk.pending().is_empty(), "marked as done");
     }
 
     #[test]

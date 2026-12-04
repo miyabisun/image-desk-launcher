@@ -5,7 +5,9 @@
 //!   cargo run -p image-desk-launcher --example lock
 //!
 //! Run it whenever ComfyUI, a custom node or PyTorch is pinned anew. It needs `uv` on the PATH,
-//! and fetches the pinned ComfyUI and custom nodes for their requirements.
+//! and fetches the pinned ComfyUI and custom nodes for their requirements (a node the launcher
+//! carries is read from it). What is locked already is kept, and only what is new or changed is
+//! resolved: uv prefers the versions of the locks there.
 
 use std::{
     ffi::OsStr,
@@ -16,7 +18,7 @@ use std::{
 
 use image_desk_launcher::{
     comfyui::{
-        pins::{Archive, PINS, Pins},
+        pins::{Archive, Origin, PINS, Pins},
         plan::Pick,
         unpack::unpack,
     },
@@ -40,15 +42,29 @@ fn lock() -> Result<(), String> {
     let locks = Path::new(env!("CARGO_MANIFEST_DIR")).join("locks");
     // the requirements of ComfyUI and of each custom node, named as uv will write them down
     let mut requirements = Vec::new();
-    let sources = std::iter::once(("ComfyUI", PINS.comfyui)).chain(
+    let sources = std::iter::once(("ComfyUI", Origin::Fetched(PINS.comfyui))).chain(
         PINS.nodes
             .iter()
             .filter(|node| node.requirements)
-            .map(|node| (node.name, node.archive)),
+            .map(|node| (node.name, node.origin)),
     );
-    for (name, archive) in sources {
-        fetched(&archive, work, name)?;
+    for (name, origin) in sources {
+        match origin {
+            Origin::Fetched(archive) => fetched(&archive, work, name)?,
+            Origin::Carried(files) => {
+                for file in files {
+                    write(&work.join(name).join(file.name), file.text)?;
+                }
+            }
+        }
         requirements.push(PathBuf::from(name).join("requirements.txt"));
+    }
+    // the versions locked now, which uv keeps unless they no longer do
+    for name in ["torch", "packages"] {
+        let locked = locks.join(format!("{name}.txt"));
+        if locked.is_file() {
+            write(&work.join(format!("{name}.out")), &read(&locked)?)?;
+        }
     }
     // the minor version: the lock is for that and the ones after it
     let python = PINS

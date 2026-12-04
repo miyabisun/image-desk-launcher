@@ -16,7 +16,7 @@ use std::{
 use image_desk_catalog::{Role, folders};
 use image_desk_paths::System;
 
-use super::pins::{Archive, PINS, Pins, Uv, sha256};
+use super::pins::{Archive, Origin, PINS, Pins, Uv, sha256};
 pub use crate::child::{Launch, Run};
 
 /// The folders and files of the desk in the install folder.
@@ -227,6 +227,8 @@ pub enum Work {
         args: Vec<OsString>,
         files: Vec<(PathBuf, &'static str)>,
     },
+    /// Writes `files`, which the launcher carries.
+    Write { files: Vec<(PathBuf, &'static str)> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,18 +317,38 @@ fn fetched(layout: &Layout, pins: &Pins) -> Vec<Stage> {
             },
         },
     ];
-    stages.extend(pins.nodes.iter().map(|node| Stage {
-        id: node.name,
-        label: format!("{} の取得", node.name),
-        pin: format!("{} {}", node.name, pinned(&node.archive)),
-        // it lies in ComfyUI's folder
-        after: &["comfyui"],
-        clears: Some(layout.custom_node(node.name)),
-        work: Work::Unpack {
-            archive: node.archive,
-            pick: Pick::Tree,
-            into: layout.custom_node(node.name),
-        },
+    stages.extend(pins.nodes.iter().map(|node| {
+        let into = layout.custom_node(node.name);
+        let (label, pin, work) = match node.origin {
+            Origin::Fetched(archive) => (
+                format!("{} の取得", node.name),
+                format!("{} {}", node.name, pinned(&archive)),
+                Work::Unpack {
+                    archive,
+                    pick: Pick::Tree,
+                    into: into.clone(),
+                },
+            ),
+            Origin::Carried(files) => (
+                format!("{} の配置", node.name),
+                format!("{} carried sha256:{}", node.name, node.origin.checksum()),
+                Work::Write {
+                    files: files
+                        .iter()
+                        .map(|file| (into.join(file.name), file.text))
+                        .collect(),
+                },
+            ),
+        };
+        Stage {
+            id: node.name,
+            label,
+            pin,
+            // it lies in ComfyUI's folder
+            after: &["comfyui"],
+            clears: Some(into),
+            work,
+        }
     }));
     stages
 }
@@ -591,6 +613,7 @@ pub fn model_paths(layout: &Layout) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::comfyui::pins::{Node, carried_checksum};
 
     fn linux() -> Layout {
         Layout::new(PathBuf::from("/data/image-desk"), System::Unix)
@@ -610,7 +633,7 @@ mod tests {
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect(),
-            Work::Unpack { .. } => panic!("{} runs no uv", stage.id),
+            Work::Unpack { .. } | Work::Write { .. } => panic!("{} runs no uv", stage.id),
         }
     }
 
@@ -653,6 +676,8 @@ mod tests {
                 "comfyui",
                 "ComfyUI-GGUF",
                 "ComfyUI-Inpaint-CropAndStitch",
+                "ComfyUI-KSR-Unofficial",
+                "image-desk-ben3",
                 "python",
                 "venv",
                 "torch",
@@ -752,7 +777,7 @@ mod tests {
                 pick,
                 into,
             } => (archive, pick, into),
-            Work::Uv { .. } => panic!("uv is unpacked"),
+            Work::Uv { .. } | Work::Write { .. } => panic!("uv is unpacked"),
         };
         let (archive, pick, into) = unpacked(&windows());
         assert_eq!(archive, PINS.uv_windows.archive);
@@ -788,13 +813,55 @@ mod tests {
         assert_eq!(
             node.work,
             Work::Unpack {
-                archive: PINS.nodes[0].archive,
+                archive: fetched(&PINS.nodes[0]),
                 pick: Pick::Tree,
                 into: folder.clone(),
             }
         );
         assert_eq!(node.clears, Some(folder));
         assert_eq!(node.after, ["comfyui"], "it lies in ComfyUI's folder");
+    }
+
+    /// The archive of a node fetched from its publisher.
+    fn fetched(node: &Node) -> Archive {
+        match node.origin {
+            Origin::Fetched(archive) => archive,
+            Origin::Carried(_) => panic!("{} is carried", node.name),
+        }
+    }
+
+    #[test]
+    fn a_node_the_launcher_carries_is_written_into_a_folder_emptied_first_as_its_files_are() {
+        let plan = plan(&linux());
+        let node = stage(&plan, "image-desk-ben3");
+        let folder = PathBuf::from("/data/image-desk/comfyui/custom_nodes/image-desk-ben3");
+        let Work::Write { files } = &node.work else {
+            panic!("{:?}", node.work);
+        };
+        let names: Vec<_> = files
+            .iter()
+            .map(|(path, _)| path.strip_prefix(&folder).unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "__init__.py",
+                "compat.py",
+                "model.py",
+                "requirements.txt",
+                "LICENSE"
+            ]
+        );
+        assert_eq!(node.clears, Some(folder));
+        assert_eq!(node.after, ["comfyui"], "it lies in ComfyUI's folder");
+        let Origin::Carried(carried) = PINS.nodes[at(&plan, "image-desk-ben3") - 2].origin else {
+            panic!("it is carried");
+        };
+        assert!(
+            node.pin.contains(&carried_checksum(carried)),
+            "{}: done again when its files change",
+            node.pin
+        );
     }
 
     #[test]
@@ -912,7 +979,7 @@ mod tests {
             "v0.47.1",
             PINS.comfyui.sha256,
             "ComfyUI-GGUF: ",
-            PINS.nodes[0].archive.sha256,
+            fetched(&PINS.nodes[0]).sha256,
         ] {
             assert!(node.contains(text), "{text} in {node}");
         }
@@ -977,7 +1044,13 @@ mod tests {
         let comfyui = |id: &str| (id != "comfyui").then(|| marks(id)).flatten();
         assert_eq!(
             named(&plan, &plan.pending(comfyui)),
-            ["comfyui", "ComfyUI-GGUF", "ComfyUI-Inpaint-CropAndStitch"]
+            [
+                "comfyui",
+                "ComfyUI-GGUF",
+                "ComfyUI-Inpaint-CropAndStitch",
+                "ComfyUI-KSR-Unofficial",
+                "image-desk-ben3"
+            ]
         );
     }
 
@@ -1005,7 +1078,13 @@ mod tests {
         });
         assert_eq!(
             pending,
-            ["comfyui", "ComfyUI-GGUF", "ComfyUI-Inpaint-CropAndStitch"]
+            [
+                "comfyui",
+                "ComfyUI-GGUF",
+                "ComfyUI-Inpaint-CropAndStitch",
+                "ComfyUI-KSR-Unofficial",
+                "image-desk-ben3"
+            ]
         );
         assert_eq!(states[1], State::Changed);
         assert_eq!(installed, Installed::Outdated);
@@ -1053,27 +1132,36 @@ mod tests {
     }
 
     #[test]
-    fn a_node_pinned_anew_is_the_one_stage_to_do_of_an_install_done_before_and_it_is_outdated() {
-        // an install done whole while ComfyUI-GGUF was the one custom node
-        let before = plan_of(
-            &linux(),
-            &Pins {
-                nodes: &PINS.nodes[..1],
-                ..PINS
-            },
-        );
-        let marks = done(&before);
+    fn nodes_pinned_anew_are_the_stages_to_do_of_an_install_done_before_and_it_is_outdated() {
         let after = plan(&linux());
-        assert_eq!(
-            named(&after, &after.pending(&marks)),
-            ["ComfyUI-Inpaint-CropAndStitch"],
-            "the packages need nothing of it"
-        );
-        assert_eq!(after.installed(&marks), Installed::Outdated);
+        // an install done whole while the first nodes alone were pinned, by an earlier launcher
+        for pinned in 1..PINS.nodes.len() {
+            let before = plan_of(
+                &linux(),
+                &Pins {
+                    nodes: &PINS.nodes[..pinned],
+                    ..PINS
+                },
+            );
+            let marks = done(&before);
+            let anew: Vec<_> = PINS.nodes[pinned..].iter().map(|node| node.name).collect();
+            assert_eq!(
+                named(&after, &after.pending(&marks)),
+                anew,
+                "with the packages locked as they were, each node alone"
+            );
+            assert_eq!(after.installed(&marks), Installed::Outdated);
 
-        // one stopped before its last stage, with the node still to come, goes on
-        let stopped = |id: &str| (id != "packages").then(|| marks(id)).flatten();
-        assert_eq!(after.installed(stopped), Installed::Partly);
+            // one stopped before its last stage, with the nodes still to come, goes on
+            let stopped = |id: &str| (id != "packages").then(|| marks(id)).flatten();
+            assert_eq!(after.installed(stopped), Installed::Partly);
+        }
+        assert!(
+            PINS.nodes
+                .iter()
+                .any(|node| node.name == "ComfyUI-KSR-Unofficial"),
+            "the node that makes a picture twice as large"
+        );
     }
 
     #[test]
