@@ -1,10 +1,12 @@
 [package]
 name = "image-desk-launcher"
-version.workspace = true
+# The version of the launcher, which the tag of its release names.
+version = "0.1.3"
 description = "The window that installs and starts image-desk on Windows"
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+repository = "https://github.com/miyabisun/image-desk-launcher"
 publish = false
 
 [dependencies]
@@ -14,12 +16,15 @@ gpui = { package = "gpui-pre", version = "=0.3.11" }
 # On Linux, windows on X11 and Wayland and the real text system: without them the launcher could
 # only run headless there.
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["wayland", "x11"] }
-image-desk-catalog = { path = "../catalog" }
+# The crates the launcher shares with the image-desk server, all four from one commit of its
+# repository. The release builds the server it carries from the same commit
+# (.github/workflows/release.yml reads `rev` here), so raise the four together.
+image-desk-catalog = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "8a041ca8d45c7d9be4236c116279b22294d38dc6" }
 # The server's settings file, into which the launcher writes what it keeps for the server.
-image-desk-config = { path = "../config" }
+image-desk-config = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "8a041ca8d45c7d9be4236c116279b22294d38dc6" }
 # The files of image-desk's own custom nodes, which the launcher writes into ComfyUI.
-image-desk-nodes = { path = "../nodes" }
-image-desk-paths = { path = "../paths" }
+image-desk-nodes = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "8a041ca8d45c7d9be4236c116279b22294d38dc6" }
+image-desk-paths = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "8a041ca8d45c7d9be4236c116279b22294d38dc6" }
 # What the threads that install and run ComfyUI tell the window.
 async-channel = "2.5.0"
 # The archives of uv (a zip on Windows, a gzipped tar elsewhere), ComfyUI and its custom nodes.
@@ -27,8 +32,8 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] 
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
 # The versions of the releases, compared to the launcher's own to know a newer one.
 semver = "1.0.28"
-serde.workspace = true
-serde_norway.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_norway = "0.9.42"
 sha2 = "0.10.9"
 tar = "0.4.46"
 tracing = "0.1.44"
@@ -56,5 +61,19 @@ gpui = { package = "gpui-pre", version = "=0.3.11", features = ["test-support"] 
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["test-support", "wayland", "x11"] }
 tempfile = "3.27.0"
 
-[lints]
-workspace = true
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"
+missing_assert_message = "warn"
+
+[profile.release]
+opt-level = 3
+lto = false
+strip = true
+codegen-units = 16
+
+# The launcher checks the SHA-256 of gigabytes of models as they come: built unoptimized, it would
+# check at a tenth of the speed of a fast line.
+[profile.dev.package.sha2]
+opt-level = 3
