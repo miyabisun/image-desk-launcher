@@ -1,0 +1,4 @@
+# Text is checked out with its lines ended by LF on every system, Windows too: the launcher builds
+# the locks in (locks/*.txt), and their checksums mark the stages of an install, so a build on any
+# system has to hold the same bytes.
+* text=auto eol=lf
