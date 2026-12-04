@@ -8,9 +8,10 @@
 //!
 //! FOLDER is the folder of a launcher, which the server is installed beside (`image-desk.exe`, or
 //! `image-desk` on Linux); an empty or missing one is a first install. VERSION is the version of
-//! that launcher, this build's when not given: given one older than the launcher's latest
-//! release, the update takes the launcher as well, putting the one in FOLDER aside as
-//! `image-desk-launcher.exe.old`, as it is while it runs.
+//! that launcher, this build's when not given: on Windows, given one older than the launcher's
+//! latest release, the update takes the launcher as well, putting the one in FOLDER aside as
+//! `image-desk-launcher.exe.old`, as it is while it runs (the launcher's releases have no archive
+//! for Linux).
 //!
 //! As the launcher does, it fetches the archives into `update/` of this user's default install
 //! folder (`%LOCALAPPDATA%\image-desk`, `$XDG_DATA_HOME/image-desk` on Linux) and leaves the record

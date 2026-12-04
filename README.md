@@ -405,9 +405,9 @@ of the server when none is in the folder), checks it against its SHA-256, unpack
 asks its version, and puts it in place in the folder given. As the launcher does, it fetches into
 and leaves the record of the update in `update/` of this user's default install folder, which the
 launcher mends as it starts: point `LOCALAPPDATA` (`XDG_DATA_HOME` on Linux) at an empty folder
-to keep it apart from an install. Given a version older than the launcher's latest release, it
-takes the launcher as well, as an update from that launcher would. It fails unless the server in
-the folder then tells the version of image-desk's latest release.
+to keep it apart from an install. On Windows, given a version older than the launcher's latest
+release, it takes the launcher as well, as an update from that launcher would. It fails unless the
+server in the folder then tells the version of image-desk's latest release.
 
 ```sh
 cargo run --example update -- /tmp/launcher-folder [VERSION]
@@ -419,8 +419,8 @@ The checks above run on Linux. The workflow
 [`.github/workflows/windows.yml`](.github/workflows/windows.yml), run by hand, tries the launcher
 on a Windows runner of GitHub Actions:
 
-1. `cargo test --locked`. The tests that run fake programs as scripts of the shell run on Unix
-   alone; steps 2 and 3 run the real ones.
+1. `cargo clippy` and `cargo test` as above, on the code as Windows builds it. The tests that run
+   fake programs as scripts of the shell run on Unix alone; steps 2 and 3 run the real ones.
 2. The server installed into an empty folder with `examples/update.rs` from image-desk's latest
    release, and its `image-desk.exe --version` compared with that release.
 3. The launcher built as it is released, started from that folder with `APPDATA`, `LOCALAPPDATA`
