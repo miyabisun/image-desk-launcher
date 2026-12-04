@@ -1951,7 +1951,7 @@ fn the_top_shows_both_lamps_and_what_stands_in_the_way(cx: &mut TestAppContext) 
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert!(shows(vcx, "ComfyUI 停止中") && shows(vcx, "サーバー 停止中"));
-    assert!(shows(vcx, "ComfyUI が未導入です。下で導入できます"));
+    assert!(shows(vcx, "下で ComfyUI を導入し、モデルを 1 つ取得します"));
     for button in ["button-start-all", "button-open-desk"] {
         click(vcx, button);
     }
@@ -2114,7 +2114,9 @@ fn a_server_that_ends_on_its_own_says_why_and_a_port_taken_is_named(cx: &mut Tes
     assert!(server_says(
         vcx,
         "異常終了",
-        Some("ポート 5020 は別のプログラムが使っています（終了コード 1）")
+        Some(
+            "ポート 5020 は別のプログラムが使っています（終了コード 1）。［設定］で別のポートにできます"
+        )
     ));
     assert!(shows(vcx, "サーバー 異常終了"));
 

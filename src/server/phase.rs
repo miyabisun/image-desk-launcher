@@ -179,7 +179,9 @@ mod tests {
         assert_eq!(serve.state(), "異常終了");
         assert_eq!(
             serve.detail(URL).as_deref(),
-            Some("ポート 5020 は別のプログラムが使っています（終了コード 1）")
+            Some(
+                "ポート 5020 は別のプログラムが使っています（終了コード 1）。［設定］で別のポートにできます"
+            )
         );
         assert_eq!(buttons(&serve), (true, false));
         assert!(serve.begin_start());

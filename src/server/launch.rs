@@ -87,8 +87,9 @@ pub fn ended(exit: &Exit, port: u16) -> String {
                 .any(|code| last.contains(code))
     });
     match &exit.last {
+        // the way out: another port, chosen in the settings
         _ if taken => format!(
-            "ポート {port} は別のプログラムが使っています（{}）",
+            "ポート {port} は別のプログラムが使っています（{}）。［設定］で別のポートにできます",
             exit.how
         ),
         Some(last) => format!("{}: {last}", exit.how),
@@ -214,7 +215,7 @@ mod tests {
         ] {
             assert_eq!(
                 ended(&exit("終了コード 1", Some(last)), 5020),
-                "ポート 5020 は別のプログラムが使っています（終了コード 1）"
+                "ポート 5020 は別のプログラムが使っています（終了コード 1）。［設定］で別のポートにできます"
             );
         }
     }

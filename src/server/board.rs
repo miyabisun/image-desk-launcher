@@ -119,7 +119,8 @@ pub struct Board {
     pub can_start_all: bool,
     /// Whether the desk can be opened in the browser: both answer.
     pub can_open: bool,
-    /// What stands in the way of drawing, if anything.
+    /// What stands in the way of drawing, or the next step towards it, until the desk can be
+    /// opened.
     pub hint: Option<&'static str>,
 }
 
@@ -132,10 +133,20 @@ pub fn board(comfyui: Ready, server: Ready, any_model: bool, both_answer: bool) 
         && started(server)
         && (comfyui == Ready::Startable || server == Ready::Startable);
     let hint = match comfyui {
+        // a model is fetched while ComfyUI is installed, so a new user is told of both at once
+        Ready::Absent if !any_model => Some("下で ComfyUI を導入し、モデルを 1 つ取得します"),
         Ready::Absent => Some("ComfyUI が未導入です。下で導入できます"),
         Ready::Outdated => Some("ComfyUI は要更新です。下で更新できます"),
+        Ready::Installing if !any_model => {
+            Some("ComfyUI を導入しています。その間に下でモデルを取得できます")
+        }
         Ready::Installing => Some("ComfyUI を導入しています。終わると起動できます"),
         _ if !any_model => Some("モデルがまだありません。下で取得すると描けます"),
+        _ if can_start_all => Some("［まとめて起動］で ComfyUI とサーバーを起動します"),
+        // why the desk cannot be opened yet while one of them starts or does not answer
+        Ready::Going if server == Ready::Going && !both_answer => {
+            Some("両方が稼働中になると［ブラウザで開く］で開けます")
+        }
         _ => None,
     };
     Board {
@@ -247,35 +258,65 @@ mod tests {
         );
     }
 
+    /// Whether the top says something holding each of `words`.
+    fn says(board: Board, words: &[&str]) -> bool {
+        board
+            .hint
+            .is_some_and(|hint| words.iter().all(|word| hint.contains(word)))
+    }
+
+    #[test]
+    fn a_new_user_is_told_both_comfyui_and_a_model_are_needed_and_they_go_at_once() {
+        let first = board(Ready::Absent, Ready::Startable, false, false);
+        assert!(says(first, &["導入", "モデル"]), "{first:?}");
+        let installing = board(Ready::Installing, Ready::Startable, false, false);
+        assert!(
+            says(installing, &["導入しています", "その間", "モデル"]),
+            "{installing:?}"
+        );
+    }
+
     #[test]
     fn what_stands_in_the_way_is_said_and_a_missing_model_does_not_stop_the_start() {
-        let absent = board(Ready::Absent, Ready::Startable, false, false);
+        let absent = board(Ready::Absent, Ready::Startable, true, false);
         assert!(
-            absent.hint.is_some_and(|hint| hint.contains("未導入")),
+            says(absent, &["未導入"]) && !says(absent, &["モデル"]),
             "{absent:?}"
         );
         let outdated = board(Ready::Outdated, Ready::Startable, true, false);
+        assert!(says(outdated, &["更新"]), "{outdated:?}");
+        let installing = board(Ready::Installing, Ready::Startable, true, false);
         assert!(
-            outdated.hint.is_some_and(|hint| hint.contains("更新")),
-            "{outdated:?}"
-        );
-        let installing = board(Ready::Installing, Ready::Startable, false, false);
-        assert!(
-            installing
-                .hint
-                .is_some_and(|hint| hint.contains("導入しています")),
+            says(installing, &["導入しています"]) && !says(installing, &["モデル"]),
             "{installing:?}"
         );
         let no_model = board(Ready::Startable, Ready::Startable, false, false);
         assert!(no_model.can_start_all, "it starts all the same");
+        assert!(says(no_model, &["モデル"]), "{no_model:?}");
+    }
+
+    #[test]
+    fn the_next_step_is_said_until_the_desk_can_be_opened() {
+        for (comfyui, server) in [
+            (Ready::Startable, Ready::Startable),
+            (Ready::Going, Ready::Startable),
+            (Ready::Startable, Ready::Going),
+        ] {
+            let ready = board(comfyui, server, true, false);
+            assert!(says(ready, &["［まとめて起動］"]), "{ready:?}");
+        }
+        let starting = board(Ready::Going, Ready::Going, true, false);
         assert!(
-            no_model.hint.is_some_and(|hint| hint.contains("モデル")),
-            "{no_model:?}"
+            says(starting, &["稼働中", "［ブラウザで開く］"]),
+            "why it cannot be opened yet: {starting:?}"
         );
+        assert_eq!(board(Ready::Going, Ready::Going, true, true).hint, None);
         assert_eq!(
-            board(Ready::Startable, Ready::Startable, true, false).hint,
-            None
+            board(Ready::Startable, Ready::Busy, true, false).hint,
+            None,
+            "the server is stopping"
         );
+        assert_eq!(board(Ready::Busy, Ready::Startable, true, false).hint, None);
     }
 
     #[test]
