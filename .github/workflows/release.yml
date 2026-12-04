@@ -1,0 +1,187 @@
+name: Release
+
+# A `vX.Y.Z` tag builds the launcher for Windows, with the image-desk server of the commit
+# Cargo.toml takes image-desk's crates from, and publishes the archive holding both and its
+# license with its checksum on a GitHub Release. A manual run builds it as a workflow artifact
+# only.
+# The external actions are pinned to their commits (their versions in a comment beside).
+# Formatting, linting and tests run locally, not here: this workflow checks only that the tag,
+# Cargo.toml and the executables name the same versions, and what the archive holds.
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+# Read only, but for the job that publishes the Release.
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      server-repository: ${{ steps.version.outputs.server-repository }}
+      server-rev: ${{ steps.version.outputs.server-rev }}
+      server-version: ${{ steps.server.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # The four crates of image-desk come from one commit, which is the server this release
+      # carries.
+      - name: Check package and tag version, and read the commit of the server
+        id: version
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          import tomllib
+
+          manifest = tomllib.load(open("Cargo.toml", "rb"))
+          version = manifest["package"]["version"]
+          if os.environ["REF_TYPE"] == "tag":
+              assert os.environ["REF_NAME"] == f"v{version}", f"{os.environ['REF_NAME']} is not v{version}"
+          crates = ["image-desk-catalog", "image-desk-config", "image-desk-nodes", "image-desk-paths"]
+          sources = {(manifest["dependencies"][name]["git"], manifest["dependencies"][name]["rev"]) for name in crates}
+          assert len(sources) == 1, f"the crates of image-desk come from more than one commit: {sources}"
+          ((git, rev),) = sources
+          prefix = "https://github.com/"
+          assert git.startswith(prefix), git
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"version={version}", file=output)
+              print(f"server-repository={git.removeprefix(prefix)}", file=output)
+              print(f"server-rev={rev}", file=output)
+          EOF
+
+      - name: Check out the server
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ steps.version.outputs.server-repository }}
+          ref: ${{ steps.version.outputs.server-rev }}
+          path: server
+
+      - name: Read the server's version
+        id: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("server/Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: launcher
+
+      - name: Check out the server
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ needs.version.outputs.server-repository }}
+          ref: ${{ needs.version.outputs.server-rev }}
+          path: server
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/client/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@3cfd829add0beb9cf7406e52147d74ad3db19d01 # 1.96.0
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            launcher -> target
+            server -> target
+
+      # The server embeds its page via include_dir, so the page is built first.
+      - name: Build the server's page
+        shell: bash
+        run: |
+          npm --prefix server/client ci --no-audit --no-fund
+          npm --prefix server/client run build
+          test -s server/client/dist/index.html
+
+      - name: Build the server
+        shell: bash
+        working-directory: server
+        run: cargo build --locked --release --package image-desk
+
+      - name: Build the launcher
+        shell: bash
+        working-directory: launcher
+        run: cargo build --locked --release
+
+      - name: Check executable versions
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          SERVER_VERSION: ${{ needs.version.outputs.server-version }}
+        run: |
+          set -euo pipefail
+          test "$(launcher/target/release/image-desk-launcher.exe --version)" = "image-desk-launcher $VERSION"
+          test "$(server/target/release/image-desk.exe --version)" = "image-desk $SERVER_VERSION"
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir package
+          cp launcher/LICENSE launcher/target/release/image-desk-launcher.exe server/target/release/image-desk.exe package/
+          pwsh -NoProfile -Command "Compress-Archive -Path package/* -DestinationPath image-desk-launcher-windows-x86_64.zip"
+
+      - name: Upload archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-desk-launcher-windows-x86_64.zip
+          path: image-desk-launcher-windows-x86_64.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check archive contents and write checksum
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          archive=image-desk-launcher-windows-x86_64.zip
+          test "$(unzip -Z1 "$archive" | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE image-desk-launcher.exe image-desk.exe "
+          sha256sum "$archive" > "$archive.sha256"
+          sha256sum -c "$archive.sha256"
+          ls -l
+
+      - name: Upload workflow artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-desk-launcher-release
+          path: dist/*
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: dist/*
+          generate_release_notes: true
