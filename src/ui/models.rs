@@ -39,14 +39,20 @@ fn family_name(family: Family) -> &'static str {
         Family::Anima => "Anima",
         Family::Krea2 => "Krea 2",
         Family::MossImage => "MOSS-Image",
+        Family::MinimaxH3Image => "MiniMax H3-Image",
+        Family::PH3Image => "P-Image-OSS",
+        Family::QwenImage21 => "Qwen-Image 2.1",
     }
 }
 
-const FAMILIES: [Family; 4] = [
+const FAMILIES: [Family; 7] = [
     Family::Sdxl,
     Family::Anima,
     Family::Krea2,
     Family::MossImage,
+    Family::MinimaxH3Image,
+    Family::PH3Image,
+    Family::QwenImage21,
 ];
 
 /// An added catalog the user is asked about before it is taken out: where it is listed, the
