@@ -2,8 +2,8 @@
 //! (`image_desk_paths::launcher`): the theme, the folder the desk is installed into, the port
 //! ComfyUI answers on, the catalogs added to the built-in one, and how the server is started
 //! (its port, whether other machines of the home reach it, the restricted categories,
-//! video-desk). The launcher alone writes the file; a file that is missing means the
-//! defaults.
+//! video-desk, the LLM it converts prompts with). The launcher alone writes the file; a file
+//! that is missing means the defaults.
 
 use std::path::{Path, PathBuf};
 
@@ -61,6 +61,47 @@ pub struct Settings {
     /// Whether the server answers the other machines of the home too, not this one alone.
     #[serde(skip_serializing_if = "is_false")]
     pub open_to_lan: bool,
+    /// The LLM the server converts prompts with, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm: Option<Llm>,
+}
+
+/// An LLM of an API like `OpenAI`'s, as the launcher keeps it for the server: where it is, the
+/// model it is asked for and the key it is asked with, both if it needs them.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Llm {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for Llm {
+    /// Where it is and its model, but not its key, which is told to the server alone.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Llm")
+            .field("url", &self.url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+impl Llm {
+    /// The LLM as the server's settings name it: waiting for it as long as the server does unless
+    /// told otherwise.
+    #[must_use]
+    pub fn told(&self) -> image_desk_config::Llm {
+        image_desk_config::Llm {
+            url: self.url.clone(),
+            model: self.model.clone(),
+            api_key: self.api_key.clone(),
+            timeout: None,
+        }
+    }
 }
 
 /// The port the server answers on unless another is set: its own default.
@@ -102,6 +143,7 @@ impl Default for Settings {
             video_desk: false,
             video_desk_url: None,
             open_to_lan: false,
+            llm: None,
         }
     }
 }
@@ -265,6 +307,30 @@ mod tests {
         );
         let error = Settings::parse("server_port: 0\n").unwrap_err();
         assert!(error.contains("server_port"), "{error}");
+    }
+
+    #[test]
+    fn no_llm_is_kept_unless_set_and_its_key_is_not_told_in_the_log() {
+        assert_eq!(Settings::default().llm, None);
+        let text = serde_norway::to_string(&Settings::default()).unwrap();
+        assert!(!text.contains("llm"), "{text}");
+        let kept = Settings::parse(
+            "llm:\n  url: http://192.0.2.1:8000/v1\n  model: sample\n  api_key: secret\n",
+        )
+        .unwrap();
+        let llm = kept.llm.clone().unwrap();
+        assert_eq!(
+            (
+                llm.url.as_str(),
+                llm.model.as_deref(),
+                llm.api_key.as_deref()
+            ),
+            ("http://192.0.2.1:8000/v1", Some("sample"), Some("secret"))
+        );
+        assert!(!format!("{kept:?}").contains("secret"), "{kept:?}");
+        assert_eq!(llm.told().timeout, None, "as long as the server waits");
+        let only = Settings::parse("llm: {url: http://192.0.2.1:8000/v1}\n").unwrap();
+        assert_eq!(only.llm.unwrap().api_key, None);
     }
 
     #[test]

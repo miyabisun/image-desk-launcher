@@ -52,6 +52,8 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// Whether its text is hidden, as a key's is: shown as dots, and not copied.
+    hidden: bool,
 }
 
 impl TextInput {
@@ -154,14 +156,14 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.hidden {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.hidden {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -199,7 +201,12 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        let index = line.closest_index_for_x(position.x - bounds.left());
+        if self.hidden {
+            from_mask(&self.content, index)
+        } else {
+            index
+        }
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -502,16 +509,24 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        // the places of what is shown, which hides the text of a hidden field
+        let selected_range =
+            input.shown(input.selected_range.start)..input.shown(input.selected_range.end);
+        let cursor = input.shown(input.cursor_offset());
         let style = window.text_style();
 
         let theme = input.theme;
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), theme.muted)
+        } else if input.hidden {
+            (SharedString::from(masked(&content)), style.color)
         } else {
             (content, style.color)
         };
+        let marked_range = input
+            .marked_range
+            .as_ref()
+            .map(|range| input.shown(range.start)..input.shown(range.end));
 
         let run = TextRun {
             len: display_text.len(),
@@ -521,7 +536,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if let Some(marked_range) = marked_range.as_ref() {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -699,6 +714,23 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            hidden: false,
+        }
+    }
+
+    /// The field with its text hidden, as a key's is: shown as dots, and not copied.
+    #[must_use]
+    pub fn hidden(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
+
+    /// Where the place `offset` of the text falls in what is shown of it.
+    fn shown(&self, offset: usize) -> usize {
+        if self.hidden {
+            to_mask(&self.content, offset)
+        } else {
+            offset
         }
     }
 
@@ -788,5 +820,56 @@ pub fn bind_keys(cx: &mut App) {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// What stands for each character of a field whose text is hidden.
+const DOT: char = '•';
+
+/// The text a field shows for `content` while it is hidden: a dot for each character.
+fn masked(content: &str) -> String {
+    content.chars().map(|_| DOT).collect()
+}
+
+/// Where the place `offset` of `content` falls in what is shown of it while it is hidden.
+fn to_mask(content: &str, offset: usize) -> usize {
+    content[..offset.min(content.len())].chars().count() * DOT.len_utf8()
+}
+
+/// Where the place `offset` of what is shown of `content` while it is hidden falls in it.
+fn from_mask(content: &str, offset: usize) -> usize {
+    content
+        .char_indices()
+        .nth(offset / DOT.len_utf8())
+        .map_or(content.len(), |(at, _)| at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_text_shows_a_dot_for_each_character_and_places_map_both_ways() {
+        let content = "aé鍵k";
+        assert_eq!(masked(content), "••••");
+        assert_eq!(masked(""), "");
+        let shown = masked(content);
+        // the places between the characters, in the text and in what is shown
+        let places: Vec<usize> = content
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain([content.len()])
+            .collect();
+        for (index, at) in places.iter().enumerate() {
+            let dot = index * DOT.len_utf8();
+            assert_eq!(to_mask(content, *at), dot, "{at}");
+            assert_eq!(from_mask(content, dot), *at, "{dot}");
+        }
+        assert_eq!(to_mask(content, content.len()), shown.len());
+        assert_eq!(
+            from_mask(content, shown.len() + 7),
+            content.len(),
+            "past the end"
+        );
     }
 }

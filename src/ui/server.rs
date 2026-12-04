@@ -119,8 +119,10 @@ impl Launcher {
             &self.settings,
         );
         tracing::info!("the server starts at {}", launch.url);
-        self.ran.server = Some(crate::server::options::Started::of(&self.settings));
-        self.ran.told_since_server = false;
+        self.ran.server = Some(crate::server::options::Started::of(
+            &self.settings,
+            self.told(),
+        ));
         self.serve_log = Some(launch.log.clone());
         self.serve_generation += 1;
         self.serve_feed.clear();

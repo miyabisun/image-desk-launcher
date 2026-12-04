@@ -26,7 +26,7 @@ use crate::{
         queue::{Asked, amount, role_name},
         shelf::{self, Held, Shelf, place},
     },
-    server::{phase::Phase, settings as server},
+    server::settings as server,
 };
 
 /// What the window says the models are, while none is there.
@@ -228,9 +228,9 @@ impl Launcher {
         }
     }
 
-    /// Writes into the server's settings file the ComfyUI the launcher manages and the catalogs
-    /// it lists, unless the file tells them already.
-    pub(super) fn tell_server(&mut self) {
+    /// What the launcher tells the server in its settings file: the ComfyUI it manages, the
+    /// catalogs it lists, the models folder of the install folder and the LLM of the settings.
+    pub(super) fn told(&self) -> server::Told {
         let folder = self.settings_folder();
         let catalogs: Vec<String> = self
             .settings
@@ -246,20 +246,24 @@ impl Launcher {
                 server::told(entry, listed, copy.as_deref())
             })
             .collect();
-        let comfyui = format!("http://127.0.0.1:{}", self.settings.comfyui_port);
+        server::Told {
+            comfyui: format!("http://127.0.0.1:{}", self.settings.comfyui_port),
+            catalogs,
+            models: self.models_folder().display().to_string(),
+            llm: self.settings.llm.as_ref().map(crate::settings::Llm::told),
+        }
+    }
+
+    /// Writes into the server's settings file what the launcher tells it, unless the file tells
+    /// it already.
+    pub(super) fn tell_server(&mut self) {
+        let told = self.told();
         let path = &self.places.server_settings;
-        let models = self.models_folder().display().to_string();
-        self.server_trouble = match server::write(path, &comfyui, &catalogs, &models) {
+        self.server_trouble = match server::write(path, &told) {
             Ok(written) => {
-                // a server running reads it again once started again
-                if written && matches!(self.serve.phase, Phase::Starting | Phase::Running) {
-                    self.ran.told_since_server = true;
-                }
                 if written {
-                    tracing::info!(
-                        "the server is told {comfyui} and {catalogs:?} in {}",
-                        path.display()
-                    );
+                    // the key of the LLM is not written down here
+                    tracing::info!("the server is told {told:?} in {}", path.display());
                 }
                 None
             }

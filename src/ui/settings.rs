@@ -29,6 +29,10 @@ use crate::{
 /// What the settings say of the address the server listens on, and of its other machines.
 pub(super) const HOME_NOTE: &str = "Windows がファイアウォールの許可を求めます。サーバーには認証が無いので、家の LAN の中だけで使ってください。ComfyUI はこの PC だけで待ち受けます。";
 
+/// What the settings say of the LLM.
+pub(super) const LLM_NOTE: &str =
+    "タグと文章の変換に使う、OpenAI 互換の API の URL です。空なら使いません。";
+
 /// What the settings of the server say once kept.
 pub(super) const SAVED_NOTE: &str = "保存しました。止まっている物は次の起動から使います。";
 
@@ -46,6 +50,10 @@ pub(super) struct Form {
     pub server_port: Entity<TextInput>,
     pub comfyui_port: Entity<TextInput>,
     pub video_desk: Entity<TextInput>,
+    pub llm_url: Entity<TextInput>,
+    pub llm_model: Entity<TextInput>,
+    /// Shown as dots: the key is told to the server alone.
+    pub llm_key: Entity<TextInput>,
     pub home_address: Option<std::net::IpAddr>,
 }
 
@@ -58,8 +66,11 @@ impl Form {
         cx: &mut Context<Launcher>,
     ) -> (Self, Vec<Subscription>) {
         let mut subscriptions = Vec::new();
-        let mut field = |placeholder: &str, field: Field| {
-            let input = cx.new(|cx| TextInput::new(placeholder.to_owned(), "", theme, cx));
+        let mut field = |placeholder: &str, field: Option<Field>, hidden: bool| {
+            let input = cx.new(|cx| {
+                let input = TextInput::new(placeholder.to_owned(), "", theme, cx);
+                if hidden { input.hidden() } else { input }
+            });
             subscriptions.push(cx.subscribe(&input, move |this, _, _: &Changed, cx| {
                 this.field_changed(field, cx);
             }));
@@ -73,21 +84,22 @@ impl Form {
             draft: Draft::of(settings),
             wrong: Vec::new(),
             saved: false,
-            server_port: field("5020", Field::ServerPort),
-            comfyui_port: field("8188", Field::ComfyuiPort),
-            video_desk: field("http://192.168.1.10:5018", Field::VideoDeskUrl),
+            server_port: field("5020", Some(Field::ServerPort), false),
+            comfyui_port: field("8188", Some(Field::ComfyuiPort), false),
+            video_desk: field("http://192.168.1.10:5018", Some(Field::VideoDeskUrl), false),
+            llm_url: field("http://192.168.1.10:8000/v1", Some(Field::LlmUrl), false),
+            llm_model: field("モデル名（任意）", None, false),
+            llm_key: field("キー（任意）", None, true),
             home_address: None,
         };
         (form, subscriptions)
     }
 }
 
-/// How what runs was started: the server, and whether its settings file was written since; and
-/// the port of ComfyUI.
+/// How what runs was started: the server, and the port of ComfyUI.
 #[derive(Debug, Default)]
 pub(super) struct Ran {
     pub server: Option<Started>,
-    pub told_since_server: bool,
     pub comfyui_port: Option<u16>,
 }
 
@@ -131,6 +143,9 @@ impl Launcher {
                 &self.form.video_desk,
                 self.form.draft.video_desk_url.clone(),
             ),
+            (&self.form.llm_url, self.form.draft.llm_url.clone()),
+            (&self.form.llm_model, self.form.draft.llm_model.clone()),
+            (&self.form.llm_key, self.form.draft.llm_key.clone()),
         ] {
             field.update(cx, |field, cx| field.set_text(&text, cx));
         }
@@ -144,6 +159,9 @@ impl Launcher {
             server_port: text(&self.form.server_port),
             comfyui_port: text(&self.form.comfyui_port),
             video_desk_url: text(&self.form.video_desk),
+            llm_url: text(&self.form.llm_url),
+            llm_model: text(&self.form.llm_model),
+            llm_key: text(&self.form.llm_key),
             ..self.form.draft.clone()
         }
     }
@@ -153,6 +171,7 @@ impl Launcher {
         let draft = self.typed(cx);
         match keep(&draft, &self.settings) {
             Ok(settings) => {
+                // the key of the LLM is not written down here
                 tracing::info!("the settings of the server are kept: {draft:?}");
                 self.settings = settings;
                 self.keep();
@@ -169,9 +188,9 @@ impl Launcher {
     }
 
     /// A field was changed: what was wrong with it and the word that the settings were kept go.
-    pub(super) fn field_changed(&mut self, field: Field, cx: &mut Context<Self>) {
+    pub(super) fn field_changed(&mut self, field: Option<Field>, cx: &mut Context<Self>) {
         let before = self.form.wrong.len();
-        self.form.wrong.retain(|(wrong, _)| *wrong != field);
+        self.form.wrong.retain(|(wrong, _)| Some(*wrong) != field);
         if self.form.wrong.len() != before || self.form.saved {
             self.form.saved = false;
             cx.notify();
@@ -185,12 +204,11 @@ impl Launcher {
         cx.notify();
     }
 
-    /// Whether the server runs otherwise than the settings now say: started with other values,
-    /// or its settings file written since.
+    /// Whether the server runs otherwise than the settings now say: started with other values
+    /// of its environment, or having read other values of its settings file.
     pub(super) fn server_stale(&self) -> bool {
         matches!(self.serve.phase, Phase::Starting | Phase::Running)
-            && (self.ran.server.as_ref() != Some(&Started::of(&self.settings))
-                || self.ran.told_since_server)
+            && self.ran.server.as_ref() != Some(&Started::of(&self.settings, self.told()))
     }
 
     /// Whether ComfyUI runs on another port than the settings now say.
@@ -302,12 +320,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let draft = &self.form.draft;
-        let label = |words: &str| {
-            div()
-                .font_weight(FontWeight::MEDIUM)
-                .line_height(gpui::relative(1.5))
-                .child(text(words.to_owned()))
-        };
+        let label = setting_label;
         let setting = |words: &str| row().justify_between().child(label(words));
         let restricted = switch(
             theme,
@@ -362,6 +375,7 @@ impl Launcher {
             .children(self.wrong_with(theme, Field::ComfyuiPort, "comfyui-port"))
             .child(label("サーバーの待ち受け先"))
             .child(self.listen_part(theme, cx))
+            .child(self.llm_part(theme, window, cx))
             .child(
                 row()
                     .child(
@@ -375,6 +389,35 @@ impl Launcher {
             )
             .children(saved)
             .children(self.restart_notice(theme, "settings", BOTH, cx))
+    }
+
+    /// The address of the LLM, and its model and key once there is one.
+    fn llm_part(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let field = |id: &str, input: &Entity<TextInput>| {
+            setting_field(theme, window, cx, (id, input), false)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(SP_2)
+            .child(setting_label("LLM の接続先"))
+            .child(note(theme, LLM_NOTE))
+            .child(field("llm-url", &self.form.llm_url))
+            .children(self.wrong_with(theme, Field::LlmUrl, "llm-url"))
+            .when(
+                !self.form.llm_url.read(cx).text().trim().is_empty(),
+                |part| {
+                    part.child(setting_label("モデル名（任意）"))
+                        .child(field("llm-model", &self.form.llm_model))
+                        .child(setting_label("キー（任意）"))
+                        .child(field("llm-key", &self.form.llm_key))
+                },
+            )
     }
 
     /// The choice of where the server listens, and what opening it to the home means.
@@ -434,4 +477,12 @@ fn setting_field(
     } else {
         frame.w_full()
     }
+}
+
+/// The name of a setting.
+fn setting_label(words: &str) -> gpui::Div {
+    div()
+        .font_weight(FontWeight::MEDIUM)
+        .line_height(gpui::relative(1.5))
+        .child(text(words.to_owned()))
 }

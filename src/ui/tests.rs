@@ -2691,6 +2691,9 @@ fn field_text(launcher: &Entity<Launcher>, vcx: &mut VisualTestContext, id: &str
         let field = match id {
             "server-port" => &this.form.server_port,
             "comfyui-port" => &this.form.comfyui_port,
+            "llm-url" => &this.form.llm_url,
+            "llm-model" => &this.form.llm_model,
+            "llm-key" => &this.form.llm_key,
             _ => &this.form.video_desk,
         };
         field.read(cx).text().to_owned()
@@ -2988,4 +2991,101 @@ fn a_model_of_a_text_encoder_of_some_sixteen_gigabytes_is_fetched_and_told_as_an
     ));
     let at = bounds(vcx, &format!("model-{H3}")).unwrap();
     assert!(at.right() <= px(640. - 16.), "within the margins: {at:?}");
+}
+
+#[gpui::test]
+fn an_llm_is_told_to_the_server_once_its_address_is_kept_and_taken_away_once_emptied(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (launcher, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    settings_view(vcx, true);
+    assert!(shows(vcx, super::settings::LLM_NOTE));
+    assert!(
+        bounds(vcx, "llm-model-field").is_none() && bounds(vcx, "llm-key-field").is_none(),
+        "not until its address is typed"
+    );
+    type_into(vcx, "llm-url", "llm.example/v1");
+    assert!(bounds(vcx, "llm-model-field").is_some() && bounds(vcx, "llm-key-field").is_some());
+    click(vcx, "button-save-settings");
+    assert!(bounds(vcx, "trouble-llm-url").is_some());
+    assert!(shows(
+        vcx,
+        "http:// か https:// で始まる URL にしてください"
+    ));
+    assert!(!places.settings.exists(), "nothing kept");
+
+    type_into(vcx, "llm-url", "http://192.0.2.1:8000/v1");
+    assert!(bounds(vcx, "trouble-llm-url").is_none());
+    type_into(vcx, "llm-model", "sample");
+    type_into(vcx, "llm-key", "secret");
+    click(vcx, "button-save-settings");
+    let llm = kept(&places).0.llm.expect("kept");
+    assert_eq!(
+        (
+            llm.url.as_str(),
+            llm.model.as_deref(),
+            llm.api_key.as_deref()
+        ),
+        ("http://192.0.2.1:8000/v1", Some("sample"), Some("secret"))
+    );
+    assert_eq!(
+        server_settings(&places).llm,
+        Some(image_desk_config::Llm {
+            url: "http://192.0.2.1:8000/v1".to_owned(),
+            model: Some("sample".to_owned()),
+            api_key: Some("secret".to_owned()),
+            timeout: None,
+        })
+    );
+    assert_eq!(
+        field_text(&launcher, vcx, "llm-key"),
+        "secret",
+        "shown again, hidden"
+    );
+
+    // emptied, none is used, and the server is told none
+    type_into(vcx, "llm-url", "");
+    assert!(bounds(vcx, "llm-key-field").is_none());
+    click(vcx, "button-save-settings");
+    assert_eq!(kept(&places).0.llm, None);
+    assert_eq!(server_settings(&places).llm, None);
+    assert_eq!(
+        field_text(&launcher, vcx, "llm-key"),
+        "",
+        "its key let go with it"
+    );
+}
+
+#[gpui::test]
+fn a_server_that_read_another_llm_than_kept_is_told_to_be_restarted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    settings_view(vcx, true);
+    type_into(vcx, "llm-url", "http://192.0.2.1:8000/v1");
+    click(vcx, "button-save-settings");
+    assert!(bounds(vcx, "button-restart-settings").is_some());
+    click(vcx, "button-restart-settings");
+    tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
+    assert_eq!(fake.serves.borrow().len(), 2);
+    assert!(
+        bounds(vcx, "button-restart-settings").is_none(),
+        "it read it"
+    );
+
+    // kept again as it is, nothing is to be restarted; taken away, it is
+    click(vcx, "button-save-settings");
+    assert!(bounds(vcx, "button-restart-settings").is_none());
+    type_into(vcx, "llm-url", "");
+    click(vcx, "button-save-settings");
+    assert!(bounds(vcx, "button-restart-settings").is_some());
+    // put back as the server read it, nothing again
+    type_into(vcx, "llm-url", "http://192.0.2.1:8000/v1");
+    click(vcx, "button-save-settings");
+    assert!(bounds(vcx, "button-restart-settings").is_none());
 }
