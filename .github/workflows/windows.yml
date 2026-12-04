@@ -5,8 +5,9 @@ name: Windows
 # release into an empty folder with the calls of the launcher's update (examples/update.rs), and
 # the launcher built as it is released, started with this user's folders in a temporary place,
 # then updated to its latest release while it runs (the running executable put aside, the new one
-# put in its place, the one put aside removed by the new one once the old has ended). The picture
-# of the screen with the launcher open is kept as the artifact `launcher-screen` for a week.
+# put in its place, the one put aside removed by the new one once the old has ended). Pictures of
+# its window, as it first opens and after the update, are kept as the artifact `launcher-window`
+# for a week.
 # Formatting, linting and the tests are still run locally before every commit.
 # The external actions are pinned to their commits (their versions in a comment beside).
 
@@ -92,6 +93,27 @@ jobs:
             }
             if ($lines | Where-Object { $_.Contains('panic') }) { throw 'the launcher panicked' }
           }
+          # what the launcher at `program` says to --version: a launcher built as it is released
+          # has no console, and PowerShell waits for it and reads it through a pipe alone
+          function Get-Said([string] $program) { (& $program --version | Out-String).Trim() }
+          # the picture of the window of `process` as it is on the screen, as `name`.png
+          function Save-Window([System.Diagnostics.Process] $process, [string] $name) {
+            try {
+              Add-Type -AssemblyName System.Drawing
+              if (-not ('LauncherWindow' -as [type])) {
+                Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class LauncherWindow { [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; } [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect); }'
+              }
+              $process.Refresh()
+              $rect = [LauncherWindow+Rect]::new()
+              if (-not [LauncherWindow]::GetWindowRect($process.MainWindowHandle, [ref] $rect)) { throw 'it has no window' }
+              $picture = [System.Drawing.Bitmap]::new($rect.Right - $rect.Left, $rect.Bottom - $rect.Top)
+              [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($rect.Left, $rect.Top, 0, 0, $picture.Size)
+              New-Item -ItemType Directory -Force "$desk\window" | Out-Null
+              $picture.Save("$desk\window\$name.png")
+            } catch {
+              Write-Output "::warning title=Window::The window cannot be pictured: $_"
+            }
+          }
 
           Copy-Item target\release\image-desk-launcher.exe $exe
           $old = Start-Process $exe -PassThru
@@ -100,20 +122,11 @@ jobs:
           if ($old.HasExited) { throw "the launcher ended, with exit code $($old.ExitCode)" }
           # it mended the record of the install before, and asked the server its version
           Assert-Logged 0 "image-desk-launcher $built starts", 'the update before: Finished', 'the server beside the launcher: Version'
-          try {
-            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
-            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-            New-Item -ItemType Directory -Force "$desk\screen" | Out-Null
-            $picture.Save("$desk\screen\launcher.png")
-          } catch {
-            Write-Output "::warning title=Screen::The screen cannot be pictured: $_"
-          }
+          Save-Window $old launcher
 
           # an update from a launcher older than every release takes the launcher's latest
           target\debug\examples\update.exe "$desk\app" 0.0.0
-          $said = & $exe --version
+          $said = Get-Said $exe
           Write-Output "image-desk-launcher.exe --version: $said (the latest release: v$released)"
           if ($said -ne "image-desk-launcher $released") { throw "the launcher in place is not of the latest release" }
           if (-not (Test-Path "$exe.old")) { throw 'the launcher before is not put aside' }
@@ -130,13 +143,14 @@ jobs:
           if ($new.HasExited) { throw "the new launcher ended, with exit code $($new.ExitCode)" }
           if (Test-Path "$exe.old") { throw 'the launcher put aside is left' }
           Assert-Logged $since "image-desk-launcher $released starts", 'the update before: Finished(Record { from: "0.0.0"'
+          Save-Window $new launcher-updated
           Stop-Process -Id $new.Id
 
-      - name: Keep the picture of the screen
+      - name: Keep the pictures of the window
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: launcher-screen
-          path: ${{ runner.temp }}/desk/screen
+          name: launcher-window
+          path: ${{ runner.temp }}/desk/window
           if-no-files-found: ignore
           retention-days: 7
