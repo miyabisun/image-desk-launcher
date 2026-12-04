@@ -386,12 +386,10 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    mod run {
-        use std::sync::Mutex;
-
+    /// The lookups of the latest release, asked of a web server on this machine.
+    mod lookup {
         use super::*;
-        use crate::testing::{Route, Server, sha256, tar_gz};
+        use crate::testing::{Route, Server};
 
         #[test]
         fn the_latest_release_is_where_its_page_sends_to() {
@@ -429,6 +427,16 @@ mod tests {
             let why = latest("http://127.0.0.1:1/a/b").unwrap_err();
             assert!(why.contains("つながりません"), "{why}");
         }
+    }
+
+    /// The archives of an update and the server beside the launcher, whose executables are
+    /// scripts of the shell that tell a version.
+    #[cfg(unix)]
+    mod run {
+        use std::sync::Mutex;
+
+        use super::*;
+        use crate::testing::{Route, Server, sha256, tar_gz};
 
         /// An executable that says `said` to `--version`.
         fn says(said: &str) -> Vec<u8> {

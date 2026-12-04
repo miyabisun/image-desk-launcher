@@ -619,6 +619,18 @@ mod tests {
         Layout::new(PathBuf::from("/data/image-desk"), System::Unix)
     }
 
+    /// The path `parts` in the install folder of `linux()`, as this system writes it out: its
+    /// separator joins the parts that the layout joins.
+    fn linux_at(parts: &[&str]) -> String {
+        parts
+            .iter()
+            .fold(PathBuf::from("/data/image-desk"), |path, part| {
+                path.join(part)
+            })
+            .display()
+            .to_string()
+    }
+
     fn windows() -> Layout {
         Layout::new(PathBuf::from(r"D:\image-desk"), System::Windows)
     }
@@ -882,7 +894,7 @@ mod tests {
                 "3.12.14",
                 "--managed-python",
                 "--clear",
-                "/data/image-desk/venv"
+                &linux_at(&["venv"]),
             ]
         );
         assert_eq!(venv.after, ["python"]);
@@ -892,13 +904,13 @@ mod tests {
             .map(|(key, value)| (key.into_string().unwrap(), value.into_string().unwrap()))
             .collect();
         for expected in [
-            ("UV_CACHE_DIR", "/data/image-desk/cache/uv"),
-            ("UV_PYTHON_INSTALL_DIR", "/data/image-desk/python"),
-            ("UV_PYTHON_BIN_DIR", "/data/image-desk/python/bin"),
-            ("UV_NO_CONFIG", "1"),
+            ("UV_CACHE_DIR", linux_at(&["cache", "uv"])),
+            ("UV_PYTHON_INSTALL_DIR", linux_at(&["python"])),
+            ("UV_PYTHON_BIN_DIR", linux_at(&["python", "bin"])),
+            ("UV_NO_CONFIG", "1".to_owned()),
         ] {
             assert!(
-                env.contains(&(expected.0.to_owned(), expected.1.to_owned())),
+                env.contains(&(expected.0.to_owned(), expected.1.clone())),
                 "{expected:?} in {env:?}"
             );
         }
@@ -919,7 +931,7 @@ mod tests {
                 "pip",
                 "install",
                 "--python",
-                "/data/image-desk/venv/bin/python",
+                &linux_at(&["venv", "bin", "python"]),
                 "--require-hashes",
                 "--no-deps",
                 "--index-url",
@@ -929,7 +941,7 @@ mod tests {
                 "--index-strategy",
                 "unsafe-best-match",
                 "-r",
-                "/data/image-desk/downloads/torch.txt",
+                &linux_at(&["downloads", "torch.txt"]),
             ]
         );
         let Work::Uv { files, .. } = &torch.work else {
@@ -945,11 +957,11 @@ mod tests {
                 "pip",
                 "install",
                 "--python",
-                "/data/image-desk/venv/bin/python",
+                &linux_at(&["venv", "bin", "python"]),
                 "--require-hashes",
                 "--no-deps",
                 "-r",
-                "/data/image-desk/downloads/packages.txt",
+                &linux_at(&["downloads", "packages.txt"]),
             ]
         );
         let Work::Uv { files, .. } = &packages.work else {
@@ -987,7 +999,7 @@ mod tests {
         for text in [
             "python: Python 3.12.14",
             "venv: ",
-            "/data/image-desk/venv",
+            &linux_at(&["venv"]),
             "torch: ",
             "torch==2.14.1+cu130",
             &sha256(PINS.torch_lock),
@@ -1194,24 +1206,24 @@ mod tests {
             args,
             [
                 "-s",
-                "/data/image-desk/comfyui/main.py",
+                &linux_at(&["comfyui", "main.py"]),
                 "--listen",
                 "127.0.0.1",
                 "--port",
                 "8190",
                 "--disable-auto-launch",
                 "--extra-model-paths-config",
-                "/data/image-desk/extra_model_paths.yaml",
+                &linux_at(&["extra_model_paths.yaml"]),
                 "--user-directory",
-                "/data/image-desk/comfyui-data/user",
+                &linux_at(&["comfyui-data", "user"]),
                 "--input-directory",
-                "/data/image-desk/comfyui-data/input",
+                &linux_at(&["comfyui-data", "input"]),
                 "--output-directory",
-                "/data/image-desk/comfyui-data/output",
+                &linux_at(&["comfyui-data", "output"]),
                 "--temp-directory",
-                "/data/image-desk/comfyui-data",
+                &linux_at(&["comfyui-data"]),
                 "--previews-directory",
-                "/data/image-desk/comfyui-data/previews",
+                &linux_at(&["comfyui-data", "previews"]),
             ]
         );
         assert_eq!(launch.run.dir, layout.comfyui());
@@ -1260,7 +1272,10 @@ mod tests {
         let yaml = model_paths(&linux());
         let parsed: serde_norway::Value = serde_norway::from_str(&yaml).unwrap();
         let entry = &parsed["image-desk"];
-        assert_eq!(entry["base_path"].as_str(), Some("/data/image-desk/models"));
+        assert_eq!(
+            entry["base_path"].as_str(),
+            Some(linux_at(&["models"]).as_str())
+        );
         assert_eq!(entry["is_default"].as_bool(), Some(true));
         for role in Role::ALL {
             for folder in folders(role) {
