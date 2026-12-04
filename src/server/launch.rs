@@ -56,15 +56,6 @@ pub fn launch(program: &Path, root: &Path, logs: &Path, settings: &Settings) -> 
                 ),
             ]
             .into_iter()
-            // the server hands pictures on to video-desk at the address it is given, and is
-            // given none while video-desk is off
-            .chain(
-                settings
-                    .video_desk_url
-                    .clone()
-                    .filter(|_| settings.video_desk)
-                    .map(|address| (env::VIDEO_DESK, address)),
-            )
             .map(|(key, value)| (key.into(), value.into()))
             .collect(),
         },
@@ -148,8 +139,6 @@ mod tests {
         let other = Settings {
             server_port: 5937,
             restricted_categories: false,
-            video_desk: true,
-            video_desk_url: Some("http://192.0.2.1:5018".to_owned()),
             ..Settings::default()
         };
         let launch = super::launch(&program, &root, &root.join("logs"), &other);
@@ -158,24 +147,10 @@ mod tests {
             [
                 ("PORT", "5937"),
                 ("IMAGE_DESK_RESTRICTED_CATEGORIES", "off"),
-                ("IMAGE_DESK_VIDEO_DESK", "http://192.0.2.1:5018"),
             ]
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
         );
         assert_eq!(launch.url, "http://127.0.0.1:5937");
-        // its address is kept while it is off, and not handed to the server
-        let off = Settings {
-            video_desk: false,
-            ..other
-        };
-        let launch = super::launch(&program, &root, &root.join("logs"), &off);
-        assert!(
-            env_of(&launch)
-                .iter()
-                .all(|(key, _)| key != "IMAGE_DESK_VIDEO_DESK"),
-            "{:?}",
-            env_of(&launch)
-        );
     }
 
     #[test]

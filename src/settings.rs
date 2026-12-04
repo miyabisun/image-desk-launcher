@@ -1,9 +1,10 @@
 //! What the user chose in the launcher, kept for the next start in its settings file
 //! (`image_desk_paths::launcher`): the theme, the folder the desk is installed into, the port
 //! ComfyUI answers on, the catalogs added to the built-in one, and how the server is started
-//! (its port, whether other machines of the home reach it, the restricted categories,
-//! video-desk, the LLM it converts prompts with). The launcher alone writes the file; a file
-//! that is missing means the defaults.
+//! (its port, whether other machines of the home reach it, the restricted categories, the LLM
+//! it converts prompts with). The launcher alone writes the file; a file that is missing means
+//! the defaults, and a setting an earlier launcher wrote that this one no longer has is passed
+//! over and left out when the file is written again.
 
 use std::path::{Path, PathBuf};
 
@@ -52,12 +53,6 @@ pub struct Settings {
     /// Whether the server offers the restricted category dictionary.
     #[serde(skip_serializing_if = "is_true")]
     pub restricted_categories: bool,
-    /// Whether the server hands finished pictures on to video-desk.
-    #[serde(skip_serializing_if = "is_false")]
-    pub video_desk: bool,
-    /// Where video-desk answers, for the server to hand pictures on to.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub video_desk_url: Option<String>,
     /// Whether the server answers the other machines of the home too, not this one alone.
     #[serde(skip_serializing_if = "is_false")]
     pub open_to_lan: bool,
@@ -140,8 +135,6 @@ impl Default for Settings {
             catalogs: Vec::new(),
             server_port: SERVER_PORT,
             restricted_categories: true,
-            video_desk: false,
-            video_desk_url: None,
             open_to_lan: false,
             llm: None,
         }
@@ -285,28 +278,40 @@ mod tests {
     }
 
     #[test]
-    fn the_server_is_started_on_its_port_with_the_restricted_categories_and_no_video_desk() {
+    fn the_server_is_started_on_its_port_with_the_restricted_categories() {
         let settings = Settings::default();
         assert_eq!(settings.server_port, 5020);
         assert!(settings.restricted_categories);
-        assert!(!settings.video_desk);
         let text = serde_norway::to_string(&settings).unwrap();
-        for name in ["server_port", "restricted_categories", "video_desk"] {
+        for name in ["server_port", "restricted_categories"] {
             assert!(!text.contains(name), "the default is not written: {text}");
         }
-        let chosen =
-            Settings::parse("server_port: 5937\nrestricted_categories: false\nvideo_desk: true\n")
-                .unwrap();
+        let chosen = Settings::parse("server_port: 5937\nrestricted_categories: false\n").unwrap();
         assert_eq!(
-            (
-                chosen.server_port,
-                chosen.restricted_categories,
-                chosen.video_desk
-            ),
-            (5937, false, true)
+            (chosen.server_port, chosen.restricted_categories),
+            (5937, false)
         );
         let error = Settings::parse("server_port: 0\n").unwrap_err();
         assert!(error.contains("server_port"), "{error}");
+    }
+
+    #[test]
+    fn a_file_that_still_holds_an_earlier_launchers_video_desk_is_read_and_lets_it_go_once_written()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher.yaml");
+        std::fs::write(
+            &path,
+            "server_port: 5937\nvideo_desk: true\nvideo_desk_url: http://192.0.2.1:5018\n",
+        )
+        .unwrap();
+        let (settings, trouble) = Settings::load(&path);
+        assert_eq!(trouble, None, "it starts");
+        assert_eq!(settings.server_port, 5937);
+        settings.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("video_desk"), "{text}");
+        assert!(text.contains("server_port: 5937"), "{text}");
     }
 
     #[test]
@@ -334,21 +339,15 @@ mod tests {
     }
 
     #[test]
-    fn the_server_answers_on_this_machine_alone_and_hands_on_to_no_video_desk_unless_set() {
+    fn the_server_answers_on_this_machine_alone_unless_set() {
         let settings = Settings::default();
         assert!(!settings.open_to_lan);
-        assert_eq!(settings.video_desk_url, None);
         let text = serde_norway::to_string(&settings).unwrap();
-        for name in ["open_to_lan", "video_desk_url"] {
-            assert!(!text.contains(name), "the default is not written: {text}");
-        }
-        let chosen =
-            Settings::parse("open_to_lan: true\nvideo_desk_url: http://192.0.2.1:5018\n").unwrap();
-        assert!(chosen.open_to_lan);
-        assert_eq!(
-            chosen.video_desk_url.as_deref(),
-            Some("http://192.0.2.1:5018")
+        assert!(
+            !text.contains("open_to_lan"),
+            "the default is not written: {text}"
         );
+        assert!(Settings::parse("open_to_lan: true\n").unwrap().open_to_lan);
     }
 
     #[test]

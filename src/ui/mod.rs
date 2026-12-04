@@ -912,7 +912,6 @@ impl Render for Launcher {
             &self.catalog_field,
             &self.form.server_port,
             &self.form.comfyui_port,
-            &self.form.video_desk,
         ] {
             field.update(cx, |field, _| field.set_theme(theme));
         }

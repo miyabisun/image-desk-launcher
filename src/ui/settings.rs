@@ -1,6 +1,6 @@
 //! The settings of the window, opened from the top in place of the page: how the server is
-//! started (the restricted categories, video-desk, the ports, whether the other machines of the
-//! home reach it), kept on 保存 once each field checks; where the desk is installed; and the theme.
+//! started (the restricted categories, the ports, whether the other machines of the home reach
+//! it, the LLM), kept on 保存 once each field checks; where the desk is installed; and the theme.
 //! While what runs was started otherwise than the settings now say, the window says that a
 //! restart brings them in, and restarts it on asking.
 
@@ -49,7 +49,6 @@ pub(super) struct Form {
     pub saved: bool,
     pub server_port: Entity<TextInput>,
     pub comfyui_port: Entity<TextInput>,
-    pub video_desk: Entity<TextInput>,
     pub llm_url: Entity<TextInput>,
     pub llm_model: Entity<TextInput>,
     /// Shown as dots: the key is told to the server alone.
@@ -86,7 +85,6 @@ impl Form {
             saved: false,
             server_port: field("5020", Some(Field::ServerPort), false),
             comfyui_port: field("8188", Some(Field::ComfyuiPort), false),
-            video_desk: field("http://192.168.1.10:5018", Some(Field::VideoDeskUrl), false),
             llm_url: field("http://192.168.1.10:8000/v1", Some(Field::LlmUrl), false),
             llm_model: field("モデル名（任意）", None, false),
             llm_key: field("キー（任意）", None, true),
@@ -139,10 +137,6 @@ impl Launcher {
                 &self.form.comfyui_port,
                 self.form.draft.comfyui_port.clone(),
             ),
-            (
-                &self.form.video_desk,
-                self.form.draft.video_desk_url.clone(),
-            ),
             (&self.form.llm_url, self.form.draft.llm_url.clone()),
             (&self.form.llm_model, self.form.draft.llm_model.clone()),
             (&self.form.llm_key, self.form.draft.llm_key.clone()),
@@ -158,7 +152,6 @@ impl Launcher {
         Draft {
             server_port: text(&self.form.server_port),
             comfyui_port: text(&self.form.comfyui_port),
-            video_desk_url: text(&self.form.video_desk),
             llm_url: text(&self.form.llm_url),
             llm_model: text(&self.form.llm_model),
             llm_key: text(&self.form.llm_key),
@@ -334,10 +327,6 @@ impl Launcher {
                 cx,
             );
         }));
-        let video_desk = switch(theme, "video-desk", "video-desk へ渡す", draft.video_desk)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.set(|draft| draft.video_desk = !draft.video_desk, cx);
-            }));
         let saved = self.form.saved.then(|| note(theme, SAVED_NOTE));
         group(theme, "start", "サーバーの起動")
             .child(note(
@@ -345,18 +334,6 @@ impl Launcher {
                 "保存すると、次にサーバーや ComfyUI を起動したときから使います。",
             ))
             .child(setting("成人向けカテゴリの辞書").child(restricted))
-            .child(setting("video-desk へ渡す").child(video_desk))
-            .when(draft.video_desk, |group| {
-                group
-                    .child(setting_field(
-                        theme,
-                        window,
-                        cx,
-                        ("video-desk", &self.form.video_desk),
-                        false,
-                    ))
-                    .children(self.wrong_with(theme, Field::VideoDeskUrl, "video-desk"))
-            })
             .child(setting("サーバーのポート").child(setting_field(
                 theme,
                 window,

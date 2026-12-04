@@ -2195,6 +2195,7 @@ fn the_server_answers_on_the_port_and_with_the_switches_kept_in_the_settings(
     )
     .unwrap();
     let fake = Rc::new(Fake::default());
+    // the address of video-desk an earlier launcher kept is passed over
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     click(vcx, "button-serve");
     let env: Vec<(String, String)> = fake.serves.borrow()[0]
@@ -2214,7 +2215,6 @@ fn the_server_answers_on_the_port_and_with_the_switches_kept_in_the_settings(
             ("HOST", "127.0.0.1"),
             ("PORT", "5937"),
             ("IMAGE_DESK_RESTRICTED_CATEGORIES", "off"),
-            ("IMAGE_DESK_VIDEO_DESK", "http://192.0.2.1:5018"),
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
     );
@@ -2725,7 +2725,7 @@ fn field_text(launcher: &Entity<Launcher>, vcx: &mut VisualTestContext, id: &str
             "llm-url" => &this.form.llm_url,
             "llm-model" => &this.form.llm_model,
             "llm-key" => &this.form.llm_key,
-            _ => &this.form.video_desk,
+            other => panic!("no field {other}"),
         };
         field.read(cx).text().to_owned()
     })
@@ -2740,17 +2740,16 @@ fn the_settings_of_the_server_are_shown_as_kept_and_kept_once_they_check(cx: &mu
     assert_eq!(field_text(&launcher, vcx, "server-port"), "5020");
     assert_eq!(field_text(&launcher, vcx, "comfyui-port"), "8188");
     assert!(
-        shows(vcx, "オン") && shows(vcx, "オフ"),
-        "the switches say how they stand"
+        shows(vcx, "オン") && !shows(vcx, "オフ"),
+        "the switch says how it stands"
     );
     assert!(
-        bounds(vcx, "video-desk-field").is_none(),
-        "until video-desk is on"
+        bounds(vcx, "switch-video-desk").is_none(),
+        "nothing is handed on to video-desk"
     );
 
     click(vcx, "switch-restricted");
-    click(vcx, "switch-video-desk");
-    type_into(vcx, "video-desk", "http://192.0.2.1:5018");
+    assert!(shows(vcx, "オフ"));
     type_into(vcx, "server-port", "5937");
     type_into(vcx, "comfyui-port", "8196");
     click(vcx, "choice-home");
@@ -2763,13 +2762,11 @@ fn the_settings_of_the_server_are_shown_as_kept_and_kept_once_they_check(cx: &mu
     assert_eq!(
         (
             settings.restricted_categories,
-            settings.video_desk,
-            settings.video_desk_url.as_deref(),
             settings.server_port,
             settings.comfyui_port,
             settings.open_to_lan,
         ),
-        (false, true, Some("http://192.0.2.1:5018"), 5937, 8196, true)
+        (false, 5937, 8196, true)
     );
     assert!(shows(vcx, super::settings::SAVED_NOTE));
     assert!(shows(
@@ -2797,8 +2794,7 @@ fn settings_that_do_not_check_say_why_beside_their_field_and_nothing_is_kept(
     let (_, vcx) = open(cx, &places);
     settings_view(vcx, true);
     type_into(vcx, "server-port", "70000");
-    click(vcx, "switch-video-desk");
-    type_into(vcx, "video-desk", "192.0.2.1:5018");
+    type_into(vcx, "llm-url", "192.0.2.1:8000");
     click(vcx, "button-save-settings");
     assert!(shows(vcx, "1 から 65535 までの数にしてください"));
     assert!(bounds(vcx, "trouble-server-port").is_some());
@@ -2814,7 +2810,7 @@ fn settings_that_do_not_check_say_why_beside_their_field_and_nothing_is_kept(
         trouble.top() >= field_at.bottom() && trouble.top() <= field_at.bottom() + px(12.)
     };
     assert!(
-        below(vcx, "server-port") && below(vcx, "video-desk"),
+        below(vcx, "server-port") && below(vcx, "llm-url"),
         "beside their field"
     );
     assert!(!places.settings.exists(), "nothing was kept");
@@ -2822,11 +2818,8 @@ fn settings_that_do_not_check_say_why_beside_their_field_and_nothing_is_kept(
     // typed again, a field says nothing more until it is saved; Enter saves
     type_into(vcx, "server-port", "5020");
     assert!(bounds(vcx, "trouble-server-port").is_none());
-    assert!(
-        bounds(vcx, "trouble-video-desk").is_some(),
-        "the other stays"
-    );
-    type_into(vcx, "video-desk", "http://192.0.2.1:5018");
+    assert!(bounds(vcx, "trouble-llm-url").is_some(), "the other stays");
+    type_into(vcx, "llm-url", "http://192.0.2.1:8000/v1");
     type_into(vcx, "comfyui-port", "5020");
     keys(vcx, "enter");
     assert!(shows(vcx, "サーバーと同じポートにはできません"));
