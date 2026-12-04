@@ -149,6 +149,7 @@ mod tests {
                 catalogs: Vec::new(),
                 manage_models: false,
                 tag_sources: Some("mirror/tags.yaml".to_owned()),
+                ..Config::default()
             })
         );
     }
