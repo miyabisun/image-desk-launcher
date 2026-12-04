@@ -60,6 +60,33 @@ use self::{
 
 actions!(launcher, [FocusNext, FocusPrev]);
 
+/// Heeds what `events` tells while the view is there, by `heed`. What has come by the time
+/// one is taken is heeded with it in one update, so that a burst of lines (a program writing
+/// many at once) is laid out and drawn once, not once for each.
+fn heed_bursts<V: 'static, E: 'static>(
+    cx: &mut Context<V>,
+    events: async_channel::Receiver<E>,
+    mut heed: impl FnMut(&mut V, E, &mut Context<V>) + 'static,
+) {
+    cx.spawn(async move |this, cx| {
+        while let Ok(event) = events.recv().await {
+            let mut burst = vec![event];
+            while let Ok(more) = events.try_recv() {
+                burst.push(more);
+            }
+            let heeded = this.update(cx, |this, cx| {
+                for event in burst {
+                    heed(this, event, cx);
+                }
+            });
+            if heeded.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 /// The window's size as it opens, and the smallest it can be made.
 const WINDOW: (f32, f32) = (640., 640.);
 const SMALLEST: (f32, f32) = (360., 300.);
@@ -444,22 +471,14 @@ impl Launcher {
         self.feed.clear();
         let generation = self.generation;
         let (send, events) = async_channel::unbounded::<Event>();
-        cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                let heeded = this.update(cx, |this, cx| {
-                    if this.generation == generation {
-                        this.heed(event);
-                        this.swap_when_stopped(cx);
-                        this.restart_when_stopped(cx);
-                        cx.notify();
-                    }
-                });
-                if heeded.is_err() {
-                    break;
-                }
+        heed_bursts(cx, events, move |this, event, cx| {
+            if this.generation == generation {
+                this.heed(event);
+                this.swap_when_stopped(cx);
+                this.restart_when_stopped(cx);
+                cx.notify();
             }
-        })
-        .detach();
+        });
         Arc::new(move |event| {
             let _ = send.try_send(event);
         })

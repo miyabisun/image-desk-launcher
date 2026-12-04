@@ -107,19 +107,11 @@ impl Launcher {
         self.update_generation += 1;
         let generation = self.update_generation;
         let (send, events) = async_channel::unbounded::<Event>();
-        cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                let heeded = this.update(cx, |this, cx| {
-                    if this.update_generation == generation {
-                        this.heard_update(&event, cx);
-                    }
-                });
-                if heeded.is_err() {
-                    break;
-                }
+        super::heed_bursts(cx, events, move |this, event, cx| {
+            if this.update_generation == generation {
+                this.heard_update(&event, cx);
             }
-        })
-        .detach();
+        });
         let tell = Arc::new(move |event| {
             let _ = send.try_send(event);
         });

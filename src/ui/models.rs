@@ -343,20 +343,12 @@ impl Launcher {
         self.fetch_generation += 1;
         let generation = self.fetch_generation;
         let (send, events) = async_channel::unbounded::<Event>();
-        cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                let heeded = this.update(cx, |this, cx| {
-                    if this.fetch_generation == generation {
-                        this.heed_fetch(&event, cx);
-                        cx.notify();
-                    }
-                });
-                if heeded.is_err() {
-                    break;
-                }
+        super::heed_bursts(cx, events, move |this, event, cx| {
+            if this.fetch_generation == generation {
+                this.heed_fetch(&event, cx);
+                cx.notify();
             }
-        })
-        .detach();
+        });
         self.fetching = Some(self.machine.fetch(
             job,
             Arc::new(move |event| {
