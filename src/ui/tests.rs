@@ -2266,14 +2266,14 @@ fn the_top_lies_inside_the_narrowest_window(cx: &mut TestAppContext) {
         top.top() == px(0.) && top.bottom() <= px(210.),
         "the page keeps room under it: {top:?}"
     );
-    // the longest it says of the update wraps inside it
-    let busy = || Err("GitHub が HTTP 429 を返しました（回数の制限かもしれません）".to_owned());
+    // what it says of the update when GitHub refuses both lookups, its count of requests spent,
+    // wraps inside it in two lines, as the real text system lays it out too
+    let busy = || Err(crate::update::fetch::refusal(429));
     answer_installed(&fake, vcx, Installed::Version(server_version()));
     answer_latest(&fake, vcx, Program::Launcher, busy());
     answer_latest(&fake, vcx, Program::Server, busy());
     let top = bounds(vcx, "top-bar").expect("drawn");
-    // three lines of it, as the real text system lays it out too (242px in its pictures)
-    assert!(top.bottom() <= px(245.), "{top:?}");
+    assert!(top.bottom() <= px(240.), "{top:?}");
     for selector in [
         "lamp-comfyui",
         "lamp-server",

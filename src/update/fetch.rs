@@ -50,12 +50,7 @@ pub fn latest(source: &str) -> Result<Latest, String> {
     let status = response.status();
     if !status.is_redirection() {
         tracing::warn!("{page}: {status}");
-        return Err(match status.as_u16() {
-            code @ (403 | 429) => {
-                format!("GitHub が HTTP {code} を返しました（回数の制限かもしれません）")
-            }
-            code => format!("GitHub が HTTP {code} を返しました"),
-        });
+        return Err(refusal(status.as_u16()));
     }
     let location = response
         .headers()
@@ -70,6 +65,18 @@ pub fn latest(source: &str) -> Result<Latest, String> {
         tracing::info!("{page} sends to {location:?}: no release is published yet");
     }
     Ok(latest)
+}
+
+/// Why a lookup that GitHub answered with the status `code` failed, in a few words: its count of
+/// requests spent (429), or else the status. The window says it beside the versions, so it is
+/// short; the log has the address and the status.
+#[must_use]
+pub fn refusal(code: u16) -> String {
+    if code == 429 {
+        "GitHub の回数の制限".to_owned()
+    } else {
+        format!("GitHub が HTTP {code} を返しました")
+    }
 }
 
 /// The server at `program`, beside the launcher, as it tells its version: absent when there is
@@ -355,6 +362,13 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_of_a_lookup_names_github_s_count_of_requests_or_else_its_status() {
+        assert_eq!(refusal(429), "GitHub の回数の制限");
+        assert_eq!(refusal(403), "GitHub が HTTP 403 を返しました");
+        assert_eq!(refusal(502), "GitHub が HTTP 502 を返しました");
+    }
+
+    #[test]
     fn a_version_is_read_from_what_its_package_says_alone() {
         assert_eq!(
             version_said("image-desk 0.1.3", "image-desk"),
@@ -409,7 +423,7 @@ mod tests {
                 ("/odd/releases/latest", Route::Moved("/login".to_owned())),
             ]);
             let why = latest(&server.url("/busy")).unwrap_err();
-            assert!(why.contains("429"), "{why}");
+            assert_eq!(why, "GitHub の回数の制限");
             let why = latest(&server.url("/odd")).unwrap_err();
             assert_eq!(why, "GitHub の答えが分かりません");
             let why = latest("http://127.0.0.1:1/a/b").unwrap_err();

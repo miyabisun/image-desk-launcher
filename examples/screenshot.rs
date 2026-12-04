@@ -8,8 +8,9 @@
 //! folder, the launcher and the server of their latest releases), `launcher-light.png` (Kinari, a
 //! folder chosen on another drive, the server not installed yet), `launcher-narrow.png` (Sumi at
 //! the smallest size, with a long folder, a settings file that could not be read, and newer
-//! releases of both) and the whole page with the models, `launcher-whole.png` (Kinari) and
-//! `launcher-whole-narrow.png` (Sumi, at the smallest width).
+//! releases of both), `launcher-narrow-refused.png` (Kinari at the smallest size, GitHub refusing
+//! to tell the latest releases) and the whole page with the models, `launcher-whole.png` (Kinari)
+//! and `launcher-whole-narrow.png` (Sumi, at the smallest width).
 
 use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
 
@@ -41,6 +42,8 @@ enum Releases {
     NoServer,
     /// Both have newer releases.
     Newer,
+    /// GitHub refuses to tell the latest releases, its count of requests spent.
+    Refused,
 }
 
 /// The machine of a picture: nothing is installed or started, and the update stands as
@@ -93,12 +96,15 @@ impl Machine for Still {
     fn open_url(&self, _: &str, _: &gpui::App) {}
 
     fn latest(&self, source: String, done: Box<dyn FnOnce(Result<Latest, String>) + Send>) {
+        if let Releases::Refused = self.releases {
+            return done(Err(update::fetch::refusal(429)));
+        }
         let own =
             semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("the package has a version");
         let latest = if source.ends_with(Program::Launcher.repository()) {
             match self.releases {
                 Releases::Newer => semver::Version::new(own.major, own.minor + 1, 0),
-                Releases::Latest | Releases::NoServer => own,
+                Releases::Latest | Releases::NoServer | Releases::Refused => own,
             }
         } else {
             semver::Version::new(0, 2, 0)
@@ -108,7 +114,9 @@ impl Machine for Still {
 
     fn installed(&self, _: PathBuf, done: Box<dyn FnOnce(Installed) + Send>) {
         done(match self.releases {
-            Releases::Latest => Installed::Version(semver::Version::new(0, 2, 0)),
+            Releases::Latest | Releases::Refused => {
+                Installed::Version(semver::Version::new(0, 2, 0))
+            }
             Releases::NoServer => Installed::Absent,
             Releases::Newer => Installed::Version(semver::Version::new(0, 1, 3)),
         });
@@ -145,7 +153,7 @@ struct Shot {
     releases: Releases,
 }
 
-const SHOTS: [Shot; 5] = [
+const SHOTS: [Shot; 6] = [
     Shot {
         file: "launcher-dark.png",
         width: 600.,
@@ -174,6 +182,15 @@ const SHOTS: [Shot; 5] = [
             r"C:\Users\you\AppData\Roaming\image-desk\launcher.yaml: did not find expected ',' or ']'",
         ),
         releases: Releases::Newer,
+    },
+    Shot {
+        file: "launcher-narrow-refused.png",
+        width: 360.,
+        height: 300.,
+        theme: ThemeChoice::Light,
+        install_folder: None,
+        settings_trouble: None,
+        releases: Releases::Refused,
     },
     Shot {
         file: "launcher-whole.png",
