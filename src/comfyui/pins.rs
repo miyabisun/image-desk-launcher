@@ -56,6 +56,9 @@ pub struct Uv {
 pub struct Node {
     pub name: &'static str,
     pub archive: Archive,
+    /// Whether it needs packages (its `requirements.txt`), which the lock of the packages takes
+    /// in; one that needs none takes no part in the lock, nor is the environment changed for it.
+    pub requirements: bool,
 }
 
 /// Everything an install is made of.
@@ -123,16 +126,32 @@ pub const PINS: Pins = Pins {
 };
 
 /// The custom nodes the graphs of image-desk use: ComfyUI-GGUF loads a model or a text encoder
-/// kept as GGUF (`UnetLoaderGGUF`, `CLIPLoaderGGUF`). Pure Python: nothing is compiled.
-const NODES: [Node; 1] = [Node {
-    name: "ComfyUI-GGUF",
-    archive: Archive {
-        url: "https://github.com/molbal/ComfyUI-GGUF/archive/61843db580f8549a85b0a1ed850d550079fadfee.zip",
-        sha256: "ebe122a26e410015126cc8b42fd63edb7bb37d5c5f2c31527210c10e5b2c1549",
-        size: 970_184,
-        kind: Kind::Zip,
+/// kept as GGUF (`UnetLoaderGGUF`, `CLIPLoaderGGUF`); Inpaint Crop and Stitch crops a picture
+/// round its mask to be drawn again and puts it back (`InpaintCropImproved`,
+/// `InpaintStitchImproved`), the commit agent-hub's ComfyUI has. Pure Python: nothing is
+/// compiled, and the second needs no package beyond ComfyUI's.
+const NODES: [Node; 2] = [
+    Node {
+        name: "ComfyUI-GGUF",
+        archive: Archive {
+            url: "https://github.com/molbal/ComfyUI-GGUF/archive/61843db580f8549a85b0a1ed850d550079fadfee.zip",
+            sha256: "ebe122a26e410015126cc8b42fd63edb7bb37d5c5f2c31527210c10e5b2c1549",
+            size: 970_184,
+            kind: Kind::Zip,
+        },
+        requirements: true,
     },
-}];
+    Node {
+        name: "ComfyUI-Inpaint-CropAndStitch",
+        archive: Archive {
+            url: "https://github.com/lquesada/ComfyUI-Inpaint-CropAndStitch/archive/6005efc02f7745649118edd89cdd084c2b9bd3ae.zip",
+            sha256: "eb85ab14b454b66877d97b7c32462cda5f987a702baeb851fd2f82742cbc929b",
+            size: 12_507_790,
+            kind: Kind::Zip,
+        },
+        requirements: false,
+    },
+];
 
 /// PyPI, where every package but PyTorch's own comes from.
 pub const PYPI: &str = "https://pypi.org/simple";
@@ -183,7 +202,7 @@ impl Pins {
             "# from ComfyUI {} (sha256 {})\n",
             self.comfyui_version, self.comfyui.sha256
         );
-        for node in self.nodes {
+        for node in self.nodes.iter().filter(|node| node.requirements) {
             let _ = writeln!(from, "# and {} (sha256 {})", node.name, node.archive.sha256);
         }
         format!(
@@ -207,6 +226,20 @@ pub fn sha256(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_that_needs_no_package_takes_no_part_in_the_lock() {
+        let header = PINS.packages_lock_header();
+        for node in PINS.nodes {
+            assert_eq!(
+                header.contains(node.name),
+                node.requirements,
+                "{}",
+                node.name
+            );
+        }
+        assert!(PINS.nodes.iter().any(|node| !node.requirements));
+    }
 
     #[test]
     fn every_archive_is_pinned_by_its_checksum_and_size() {

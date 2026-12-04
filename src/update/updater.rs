@@ -215,8 +215,8 @@ impl Updater {
             (Doing::Nothing, Known::Newer(version)) => {
                 format!("新しい版 v{version} があります（今は v{current}）")
             }
-            (Doing::Nothing, Known::Unreadable(_)) => {
-                format!("v{current}・最新の版を確かめられません")
+            (Doing::Nothing, Known::Unreadable(why)) => {
+                format!("v{current}・最新の版を確かめられません（{why}）")
             }
             (Doing::Fetching { done, of }, _) => {
                 format!("{taking} を取得しています {}", amounts_as(*done, *of, *of))
@@ -236,8 +236,9 @@ impl Updater {
         }
     }
 
-    /// What more the top says under it, if anything: why something failed, what came of the
-    /// update before, or what holds the update while something else goes on.
+    /// What more the top says under it, if anything: why the update failed, what came of the
+    /// update before, or what holds the update while something else goes on. Why the latest
+    /// release could not be looked up is said beside the buttons alone.
     #[must_use]
     pub fn line(&self, holds: bool) -> Option<Line> {
         let quiet = |text: String| Line {
@@ -249,9 +250,6 @@ impl Updater {
                 text: why.clone(),
                 failed: true,
             }),
-            (Doing::Nothing, Known::Unreadable(why)) => {
-                Some(quiet(format!("最新の版を確かめられません: {why}")))
-            }
             (Doing::Nothing, Known::Newer(_)) if holds => Some(quiet(
                 "ComfyUI の導入・削除やモデルの取得が終わると更新できます".to_owned(),
             )),
@@ -322,14 +320,11 @@ mod tests {
     fn a_release_that_cannot_be_looked_up_is_told_quietly() {
         let mut updater = updater();
         updater.checked(Err("GitHub につながりません".to_owned()));
-        assert_eq!(updater.said(), "v0.2.0・最新の版を確かめられません");
         assert_eq!(
-            updater.line(false),
-            Some(line(
-                "最新の版を確かめられません: GitHub につながりません",
-                false
-            ))
+            updater.said(),
+            "v0.2.0・最新の版を確かめられません（GitHub につながりません）"
         );
+        assert_eq!(updater.line(false), None, "said once");
         assert!(updater.can_check() && !updater.can_update(false));
     }
 

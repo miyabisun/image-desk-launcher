@@ -1119,6 +1119,23 @@ fn the_models_of_the_catalog_are_offered_by_family_with_their_sizes(cx: &mut Tes
         shows(vcx, super::models::MODELS_NOTE),
         "said while none is there"
     );
+    // the families that draw come first, those that edit after, each said so
+    let top = |vcx: &mut VisualTestContext, heading: &str| {
+        bounds(vcx, &format!("text:{heading}"))
+            .unwrap_or_else(|| panic!("{heading}"))
+            .top()
+    };
+    let drawing = ["SDXL", "Anima", "Krea 2", "MOSS-Image"].map(|name| top(vcx, name));
+    let editing = [
+        "MiniMax H3-Image（加工）",
+        "P-Image-OSS（加工）",
+        "Qwen-Image 2.1（加工）",
+    ]
+    .map(|name| top(vcx, name));
+    assert!(
+        drawing.is_sorted() && editing.is_sorted() && drawing[3] < editing[0],
+        "{drawing:?} {editing:?}"
+    );
     // the Anima models come in the order of the catalog, under their family
     let (family, first, second) = (
         bounds(vcx, "text:Anima").unwrap(),
@@ -2195,13 +2212,22 @@ fn the_server_ends_with_the_launcher(cx: &mut TestAppContext) {
 fn the_top_lies_inside_the_narrowest_window(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     vcx.simulate_resize(size(px(360.), px(300.)));
     let top = bounds(vcx, "top-bar").expect("drawn");
     assert!(
         top.top() == px(0.) && top.bottom() <= px(210.),
         "the page keeps room under it: {top:?}"
     );
+    // the longest it says of the update wraps inside it
+    answer_latest(
+        &fake,
+        vcx,
+        Err("GitHub が HTTP 429 を返しました（回数の制限かもしれません）".to_owned()),
+    );
+    let top = bounds(vcx, "top-bar").expect("drawn");
+    assert!(top.bottom() <= px(240.), "{top:?}");
     for selector in [
         "lamp-comfyui",
         "lamp-server",
@@ -2409,12 +2435,12 @@ fn the_latest_release_is_looked_up_as_the_window_opens_and_on_asking(cx: &mut Te
     answer_latest(&fake, vcx, Err("GitHub につながりません".to_owned()));
     assert!(shows(
         vcx,
-        &format!("v{}・最新の版を確かめられません", own())
+        &format!(
+            "v{}・最新の版を確かめられません（GitHub につながりません）",
+            own()
+        )
     ));
-    assert!(shows(
-        vcx,
-        "最新の版を確かめられません: GitHub につながりません"
-    ));
+    assert!(bounds(vcx, "update-line").is_none(), "said once");
 }
 
 #[gpui::test]
@@ -2892,4 +2918,74 @@ fn a_server_started_with_another_switch_than_kept_is_told_to_be_restarted(cx: &m
     click(vcx, "switch-restricted");
     click(vcx, "button-save-settings");
     assert!(bounds(vcx, "button-restart-settings").is_none());
+}
+
+#[gpui::test]
+fn a_model_of_a_text_encoder_of_some_sixteen_gigabytes_is_fetched_and_told_as_any(
+    cx: &mut TestAppContext,
+) {
+    const H3: &str = "minimax-h3-image";
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let catalog = built_in();
+    let h3 = catalog.models.iter().find(|model| model.id == H3).unwrap();
+    let sizes: Vec<u64> = h3
+        .files
+        .iter()
+        .map(|file| catalog.files[&file.path].size)
+        .collect();
+    let whole: u64 = sizes.iter().sum();
+    let amount = crate::models::queue::amount;
+    // too little room: it is not begun, and says how much more it takes
+    let fake = Rc::new(Fake {
+        free: Some(whole - 1_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(said_of(
+        vcx,
+        &format!(
+            "未導入・合計 {}・取得に要る空き {}",
+            amount(whole),
+            amount(whole)
+        )
+    ));
+    click(vcx, &format!("button-fetch-{H3}"));
+    assert!(fake.fetches.borrow().is_empty(), "not begun");
+    assert!(shows(
+        vcx,
+        &format!(
+            "空き容量が足りません: 取得に {} 要りますが、空きは {} です（{}）",
+            amount(whole),
+            amount(whole - 1_000_000_000),
+            models_of(&places).display()
+        )
+    ));
+
+    // with room, its text encoder comes as any file does
+    let fake = Rc::new(Fake::default());
+    let mut next = TestAppContext::single();
+    let (_, vcx) = open_with(&mut next, &places, Rc::clone(&fake));
+    click(vcx, &format!("button-fetch-{H3}"));
+    assert_eq!(fake.fetches.borrow().len(), 1);
+    let encoder = h3
+        .files
+        .iter()
+        .position(|file| file.path.starts_with("text_encoders/"))
+        .unwrap();
+    assert!(sizes[encoder] > 15_000_000_000, "{}", sizes[encoder]);
+    tell_fetch(&fake, vcx, download::Event::File(encoder));
+    tell_fetch(&fake, vcx, download::Event::Fetched(sizes[encoder] / 2));
+    assert!(said_of(
+        vcx,
+        &format!(
+            "取得中・{}/{} Text Encoder（{} / {}）",
+            encoder + 1,
+            sizes.len(),
+            amount(sizes[encoder] / 2).trim_end_matches(" GB"),
+            amount(sizes[encoder])
+        )
+    ));
+    let at = bounds(vcx, &format!("model-{H3}")).unwrap();
+    assert!(at.right() <= px(640. - 16.), "within the margins: {at:?}");
 }

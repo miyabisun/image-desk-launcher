@@ -40,8 +40,12 @@ fn lock() -> Result<(), String> {
     let locks = Path::new(env!("CARGO_MANIFEST_DIR")).join("locks");
     // the requirements of ComfyUI and of each custom node, named as uv will write them down
     let mut requirements = Vec::new();
-    let sources = std::iter::once(("ComfyUI", PINS.comfyui))
-        .chain(PINS.nodes.iter().map(|node| (node.name, node.archive)));
+    let sources = std::iter::once(("ComfyUI", PINS.comfyui)).chain(
+        PINS.nodes
+            .iter()
+            .filter(|node| node.requirements)
+            .map(|node| (node.name, node.archive)),
+    );
     for (name, archive) in sources {
         fetched(&archive, work, name)?;
         requirements.push(PathBuf::from(name).join("requirements.txt"));

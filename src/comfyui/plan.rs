@@ -265,7 +265,7 @@ pub enum Installed {
     Nothing,
     /// Some stages are done, others never were or did not finish.
     Partly,
-    /// Every stage was done, some with other pins than now.
+    /// Done to its end with other pins than now: some stages changed, or are new.
     Outdated,
     Whole,
 }
@@ -495,14 +495,17 @@ impl Plan {
     #[must_use]
     pub fn installed(&self, kept: impl Fn(&str) -> Option<String>) -> Installed {
         let states = self.states(kept);
+        // the stages are done in order: an install whose last stage was done went to its end,
+        // with the stages pinned then, and one whose last is missing stopped before it
+        let finished = states.last().is_some_and(|last| *last != State::Missing);
         if states.iter().all(|state| *state == State::Done) {
             Installed::Whole
         } else if states.iter().all(|state| *state == State::Missing) {
             Installed::Nothing
-        } else if states.contains(&State::Missing) {
-            Installed::Partly
-        } else {
+        } else if finished {
             Installed::Outdated
+        } else {
+            Installed::Partly
         }
     }
 }
@@ -649,6 +652,7 @@ mod tests {
                 "uv",
                 "comfyui",
                 "ComfyUI-GGUF",
+                "ComfyUI-Inpaint-CropAndStitch",
                 "python",
                 "venv",
                 "torch",
@@ -949,10 +953,18 @@ mod tests {
     fn after_a_stop_the_stages_not_finished_and_those_built_on_them_are_done() {
         let plan = plan(&linux());
         let marks = done(&plan);
-        // stopped while PyTorch was being installed
+        // stopped while PyTorch was being installed again: the install went to its end before
         let stopped = |id: &str| (id != "torch").then(|| marks(id)).flatten();
         assert_eq!(named(&plan, &plan.pending(stopped)), ["torch"]);
-        assert_eq!(plan.installed(stopped), Installed::Partly);
+        assert_eq!(plan.installed(stopped), Installed::Outdated);
+        // a first install stopped there: nothing after it was done
+        let first = |id: &str| {
+            (!["torch", "packages"].contains(&id))
+                .then(|| marks(id))
+                .flatten()
+        };
+        assert_eq!(named(&plan, &plan.pending(first)), ["torch", "packages"]);
+        assert_eq!(plan.installed(first), Installed::Partly);
 
         // the environment was made anew: what was installed into it is installed again
         let venv = |id: &str| (id != "venv").then(|| marks(id)).flatten();
@@ -961,11 +973,11 @@ mod tests {
             ["venv", "torch", "packages"]
         );
 
-        // ComfyUI was unpacked anew: its custom node is unpacked into it again
+        // ComfyUI was unpacked anew: its custom nodes are unpacked into it again
         let comfyui = |id: &str| (id != "comfyui").then(|| marks(id)).flatten();
         assert_eq!(
             named(&plan, &plan.pending(comfyui)),
-            ["comfyui", "ComfyUI-GGUF"]
+            ["comfyui", "ComfyUI-GGUF", "ComfyUI-Inpaint-CropAndStitch"]
         );
     }
 
@@ -991,7 +1003,10 @@ mod tests {
             },
             ..PINS
         });
-        assert_eq!(pending, ["comfyui", "ComfyUI-GGUF"]);
+        assert_eq!(
+            pending,
+            ["comfyui", "ComfyUI-GGUF", "ComfyUI-Inpaint-CropAndStitch"]
+        );
         assert_eq!(states[1], State::Changed);
         assert_eq!(installed, Installed::Outdated);
 
@@ -1035,6 +1050,30 @@ mod tests {
         );
         let gap = |id: &str| (id != "packages").then(|| marks(id)).flatten();
         assert_eq!(after.installed(gap), Installed::Partly);
+    }
+
+    #[test]
+    fn a_node_pinned_anew_is_the_one_stage_to_do_of_an_install_done_before_and_it_is_outdated() {
+        // an install done whole while ComfyUI-GGUF was the one custom node
+        let before = plan_of(
+            &linux(),
+            &Pins {
+                nodes: &PINS.nodes[..1],
+                ..PINS
+            },
+        );
+        let marks = done(&before);
+        let after = plan(&linux());
+        assert_eq!(
+            named(&after, &after.pending(&marks)),
+            ["ComfyUI-Inpaint-CropAndStitch"],
+            "the packages need nothing of it"
+        );
+        assert_eq!(after.installed(&marks), Installed::Outdated);
+
+        // one stopped before its last stage, with the node still to come, goes on
+        let stopped = |id: &str| (id != "packages").then(|| marks(id)).flatten();
+        assert_eq!(after.installed(stopped), Installed::Partly);
     }
 
     #[test]

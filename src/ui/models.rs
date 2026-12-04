@@ -45,6 +45,23 @@ fn family_name(family: Family) -> &'static str {
     }
 }
 
+/// What is said above the models of a family: its name, and of one that edits pictures, so.
+fn family_heading(family: Family) -> String {
+    let name = family_name(family);
+    if family.edits() {
+        format!("{name}（加工）")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The families, in the order the catalog's are listed: those that draw first, those that edit
+/// after.
+fn families_in_order() -> impl Iterator<Item = Family> {
+    let (edit, draw): (Vec<_>, Vec<_>) = FAMILIES.into_iter().partition(|family| family.edits());
+    draw.into_iter().chain(edit)
+}
+
 const FAMILIES: [Family; 7] = [
     Family::Sdxl,
     Family::Anima,
@@ -560,7 +577,7 @@ impl Launcher {
             Ok(free) => format!("インストール先の空き {}", amount(*free)),
             Err(why) => format!("インストール先の空きを調べられません: {why}"),
         };
-        let families = FAMILIES.into_iter().filter_map(|family| {
+        let families = families_in_order().filter_map(|family| {
             let models: Vec<&Model> = self
                 .catalog
                 .models
@@ -572,7 +589,7 @@ impl Launcher {
                     .flex()
                     .flex_col()
                     .gap(SP_3)
-                    .child(subheading(theme, family_name(family)))
+                    .child(subheading(theme, &family_heading(family)))
                     .children(
                         models
                             .into_iter()

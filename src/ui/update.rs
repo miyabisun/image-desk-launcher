@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use semver::Version;
 
@@ -288,6 +288,10 @@ impl Launcher {
                 div()
                     .id("update-state")
                     .debug_selector(|| "update-state".to_owned())
+                    // as long as it says, it wraps within the window
+                    .flex_1()
+                    .flex_basis(px(200.))
+                    .min_w(px(0.))
                     .role(gpui::Role::Status)
                     .aria_label(said.clone())
                     .text_size(FS_SM)
