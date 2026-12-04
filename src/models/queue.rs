@@ -338,7 +338,7 @@ pub fn amount(bytes: u64) -> String {
 }
 
 /// `done` of `of` bytes, both in the unit `amount` tells `like` in.
-fn amounts_as(done: u64, of: u64, like: u64) -> String {
+pub(crate) fn amounts_as(done: u64, of: u64, like: u64) -> String {
     if like >= GIGABYTES {
         format!("{} / {} GB", gigabytes(done), gigabytes(of))
     } else {

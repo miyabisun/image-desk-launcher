@@ -21,7 +21,7 @@ use crate::{
     child::Event,
     comfyui::phase::Phase as ComfyPhase,
     server::{
-        board::{Lamp, Life, Ready, board, lamp},
+        board::{Lamp, Life, Ready, Tone, board, lamp},
         launch::{launch, url},
         phase::{Phase, Serve},
     },
@@ -95,7 +95,7 @@ impl Launcher {
 
     /// Starts the server, if it can be now.
     pub(super) fn serve(&mut self, cx: &mut Context<Self>) {
-        if !self.serve.begin_start() {
+        if self.update_takes_over() || !self.serve.begin_start() {
             return;
         }
         let layout = self.layout();
@@ -145,6 +145,7 @@ impl Launcher {
                 self.serve.apply(&event, self.settings.server_port);
                 self.serving = None;
                 self.answers.server = false;
+                self.swap_when_stopped(cx);
             }
             Event::Answered => {
                 self.serve.apply(&event, self.settings.server_port);
@@ -155,7 +156,7 @@ impl Launcher {
     }
 
     /// Stops the server.
-    fn stop_serving(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_serving(&mut self, cx: &mut Context<Self>) {
         if self.serve.begin_stop()
             && let Some(serving) = &self.serving
         {
@@ -176,6 +177,8 @@ impl Launcher {
     /// the way.
     fn board(&self) -> crate::server::board::Board {
         let comfyui = match &self.comfy.phase {
+            // nothing is started while an update takes the launcher over
+            _ if self.update_takes_over() => Ready::Busy,
             ComfyPhase::Absent { .. } => Ready::Absent,
             ComfyPhase::Outdated => Ready::Outdated,
             ComfyPhase::Stopped | ComfyPhase::Crashed(_) => Ready::Startable,
@@ -267,6 +270,8 @@ impl Launcher {
                     .child(row().children(lamps))
                     .child(row().child(start).child(open)),
             )
+            .child(self.update_row(theme, cx))
+            .children(self.update_line(theme))
             .children(board.hint.map(|hint| {
                 div()
                     .debug_selector(|| "top-hint".to_owned())
@@ -355,14 +360,15 @@ impl Launcher {
     }
 }
 
-/// A lamp: a dot in the colour of how its program stands, with its name and the state in words.
+/// A lamp: a dot in the colour of how its program stands, filled or a ring, with its name and
+/// the state in words.
 fn lamp_view(theme: &Theme, id: &str, name: &str, lamp: Lamp) -> impl IntoElement + use<> {
-    // on: the accent; starting: a ring of it; down: the danger colour; off or silent: a muted ring
-    let (fill, ring): (Option<Hsla>, Hsla) = match lamp {
-        Lamp::On => (Some(theme.accent), theme.accent),
-        Lamp::Starting => (None, theme.accent),
-        Lamp::Down => (Some(theme.danger), theme.danger),
-        Lamp::Silent | Lamp::Off => (None, theme.muted),
+    let look = lamp.look();
+    let colour: Hsla = match look.tone {
+        Tone::Ok => theme.ok,
+        Tone::Accent => theme.accent,
+        Tone::Danger => theme.danger,
+        Tone::Muted => theme.muted,
     };
     let said = format!("{name} {}", lamp.name());
     let selector = format!("lamp-{id}");
@@ -380,8 +386,8 @@ fn lamp_view(theme: &Theme, id: &str, name: &str, lamp: Lamp) -> impl IntoElemen
                 .size(LAMP)
                 .rounded_full()
                 .border_2()
-                .border_color(ring)
-                .when_some(fill, gpui::Styled::bg),
+                .border_color(colour)
+                .when(look.filled, |dot| dot.bg(colour)),
         )
         .child(
             div()

@@ -38,11 +38,46 @@ impl Lamp {
     pub fn name(self) -> &'static str {
         match self {
             Self::On => "稼働中",
-            Self::Starting => "起動中",
+            Self::Starting => "起動しています",
             Self::Silent => "応答なし",
             Self::Down => "異常終了",
             Self::Off => "停止中",
         }
+    }
+}
+
+/// The colour a lamp is drawn in, by its role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// Things go as they should: the colour of a program that answers.
+    Ok,
+    /// Under way.
+    Accent,
+    /// Something went wrong.
+    Danger,
+    /// Nothing goes on.
+    Muted,
+}
+
+/// How a lamp is drawn: its colour, and whether its dot is filled or a ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    pub tone: Tone,
+    pub filled: bool,
+}
+
+impl Lamp {
+    /// How the lamp is drawn.
+    #[must_use]
+    pub fn look(self) -> Look {
+        let (tone, filled) = match self {
+            Self::On => (Tone::Ok, true),
+            Self::Starting => (Tone::Accent, false),
+            Self::Silent => (Tone::Danger, false),
+            Self::Down => (Tone::Danger, true),
+            Self::Off => (Tone::Muted, false),
+        };
+        Look { tone, filled }
     }
 }
 
@@ -141,7 +176,53 @@ mod tests {
         .into();
         assert_eq!(
             names,
-            ["稼働中", "起動中", "応答なし", "異常終了", "停止中"]
+            ["稼働中", "起動しています", "応答なし", "異常終了", "停止中"]
+        );
+    }
+
+    #[test]
+    fn a_lamp_is_told_apart_by_its_colour_and_its_shape_and_answering_is_the_ok_colour() {
+        let all = [
+            Lamp::On,
+            Lamp::Starting,
+            Lamp::Silent,
+            Lamp::Down,
+            Lamp::Off,
+        ];
+        let looks: Vec<Look> = all.iter().map(|lamp| lamp.look()).collect();
+        for (at, look) in looks.iter().enumerate() {
+            assert!(
+                !looks[at + 1..].contains(look),
+                "{:?} looks like another: {look:?}",
+                all[at]
+            );
+        }
+        assert_eq!(
+            Lamp::On.look(),
+            Look {
+                tone: Tone::Ok,
+                filled: true
+            }
+        );
+        assert_eq!(
+            Lamp::Down.look(),
+            Look {
+                tone: Tone::Danger,
+                filled: true
+            }
+        );
+        assert_eq!(
+            Lamp::Off.look(),
+            Look {
+                tone: Tone::Muted,
+                filled: false
+            }
+        );
+        assert!(
+            looks
+                .iter()
+                .all(|look| look.tone != Tone::Ok || *look == Lamp::On.look()),
+            "the ok colour is the answering lamp's alone"
         );
     }
 

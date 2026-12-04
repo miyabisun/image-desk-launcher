@@ -49,6 +49,8 @@ pub struct Theme {
     pub accent_subtle: Hsla,
     pub danger: Hsla,
     pub hover: Hsla,
+    /// A program that answers: the one colour of things going as they should.
+    pub ok: Hsla,
 }
 
 impl Theme {
@@ -65,6 +67,7 @@ impl Theme {
             accent_subtle: rgba(0xe0a8_0026).into(),
             danger: rgb(0x00ff_6b6b).into(),
             hover: rgb(0x0033_3333).into(),
+            ok: rgb(0x004d_d6a1).into(),
         }
     }
 
@@ -81,6 +84,7 @@ impl Theme {
             accent_subtle: rgba(0x9a6a_001a).into(),
             danger: rgb(0x009c_2b1d).into(),
             hover: rgba(0x9a6a_001a).into(),
+            ok: rgb(0x002a_9d6e).into(),
         }
     }
 

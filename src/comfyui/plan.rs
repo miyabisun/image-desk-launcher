@@ -116,6 +116,18 @@ impl Layout {
         self.root.join("logs")
     }
 
+    /// Where an update of the launcher and the server is fetched to, and its record kept.
+    #[must_use]
+    pub fn update(&self) -> PathBuf {
+        self.root.join("update")
+    }
+
+    /// The record of an update under way, read at a start to mend one cut off.
+    #[must_use]
+    pub fn update_record(&self) -> PathBuf {
+        self.update().join("record.yaml")
+    }
+
     /// Where ComfyUI is told the models are, written as it starts.
     #[must_use]
     pub fn model_paths(&self) -> PathBuf {
@@ -676,6 +688,25 @@ mod tests {
         let log = log.file_name().unwrap().to_string_lossy().into_owned();
         ours.push(log.replace(".log", ".old.log"));
         ours.push(log);
+        ours.push(
+            layout
+                .update()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
+        // the executables, when they are put in the install folder, and what an update leaves
+        // beside them
+        for program in ["image-desk.exe", "image-desk-launcher.exe"] {
+            ours.push(program.to_owned());
+            ours.push(
+                crate::update::swap::aside(Path::new(program))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        ours.push(crate::update::swap::STAGED.to_owned());
         assert!(ours.len() > 10, "{ours:?}");
         for server in image_desk_paths::in_state::ALL {
             for name in &ours {

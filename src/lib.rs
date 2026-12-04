@@ -1,6 +1,6 @@
 //! The launcher of image-desk: a window that installs ComfyUI and starts it, fetches the models of
-//! the catalogs, and will install the server. It keeps where the desk is installed, the catalogs
-//! added and how the window looks.
+//! the catalogs, starts the server, and updates itself and the server from the releases. It keeps
+//! where the desk is installed, the catalogs added and how the window looks.
 
 pub mod child;
 pub mod comfyui;
@@ -15,6 +15,7 @@ pub mod settings;
 #[cfg(test)]
 mod testing;
 pub mod ui;
+pub mod update;
 
 /// Opens the window, with the settings kept in this user's places, logging what it does and
 /// every panic to this user's log.

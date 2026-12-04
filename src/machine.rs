@@ -22,7 +22,12 @@ use crate::{
     disk,
     fetch::{self, Why},
     models::download::{self, Job},
+    update::{
+        self,
+        swap::{self, Mended, Record},
+    },
 };
+use semver::Version;
 
 /// Why a piece of work did not get done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +104,31 @@ pub trait Machine {
 
     /// Opens `url` in the system's browser.
     fn open_url(&self, url: &str, cx: &gpui::App);
+
+    /// Looks up the latest release published at `source`, handing `done` its version or why it
+    /// could not be looked up.
+    fn latest(&self, source: String, done: Box<dyn FnOnce(Result<Version, String>) + Send>);
+
+    /// Fetches, checks and unpacks the update `job`, telling `tell` how it goes on.
+    fn fetch_update(&self, job: update::fetch::Job, tell: update::Tell) -> Box<dyn Stop>;
+
+    /// Puts the files of the update `record` in place, recording each step at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Why a step failed, the files then being as they were.
+    fn swap(&self, path: &Path, record: &mut Record) -> Result<(), String>;
+
+    /// Starts the launcher at `launcher` anew and ends this one.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be started: this one then goes on.
+    fn relaunch(&self, launcher: &Path, cx: &mut gpui::App) -> Result<(), String>;
+
+    /// Mends the record of an update cut off, at `path`, as the launcher starts, and clears away
+    /// what an update left of the files at `places`: what came of it, if there was one.
+    fn mend(&self, path: &Path, places: &swap::Places) -> Option<Mended>;
 }
 
 /// The machine that does it: fetching, unpacking and running uv and ComfyUI.
@@ -192,6 +222,71 @@ impl Machine for Real {
         cx.open_url(url);
     }
 
+    fn latest(&self, source: String, done: Box<dyn FnOnce(Result<Version, String>) + Send>) {
+        std::thread::spawn(move || done(update::fetch::latest(&source)));
+    }
+
+    fn fetch_update(&self, job: update::fetch::Job, tell: update::Tell) -> Box<dyn Stop> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let staged = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                update::fetch::stage(&job, &flag, &|event| tell(event), &mut |wait| {
+                    pause(wait, &flag)
+                })
+            }))
+            .unwrap_or_else(|_| Err(Halt::Failed(INTERNAL.to_owned())));
+            tell(match staged {
+                Ok(()) => update::updater::Event::Ready,
+                Err(Halt::Stopped) => update::updater::Event::Stopped,
+                Err(Halt::Failed(why)) => update::updater::Event::Failed(why),
+            });
+        });
+        Box::new(Flag(stop))
+    }
+
+    fn swap(&self, path: &Path, record: &mut Record) -> Result<(), String> {
+        swap::swap(path, record, &mut |done| {
+            // to try an update cut off between its steps: a debug build waits after the step
+            // this names, to be ended meanwhile
+            if cfg!(debug_assertions)
+                && std::env::var(PAUSE_AFTER_STEP).is_ok_and(|step| step == done.to_string())
+            {
+                tracing::info!("waiting after step {done} of the update ({PAUSE_AFTER_STEP})");
+                std::thread::sleep(std::time::Duration::from_mins(2));
+            }
+        })
+    }
+
+    fn relaunch(&self, launcher: &Path, cx: &mut gpui::App) -> Result<(), String> {
+        update::relaunch(launcher)?;
+        cx.quit();
+        Ok(())
+    }
+
+    fn mend(&self, path: &Path, places: &swap::Places) -> Option<Mended> {
+        let mended = swap::mend_at(path, env!("CARGO_PKG_VERSION"));
+        let left = [swap::aside(&places.server), swap::aside(&places.launcher)]
+            .iter()
+            .any(|path| path.exists())
+            || places.staged.exists();
+        let clears = matches!(mended, None | Some(Mended::Finished(_) | Mended::Undone(_)));
+        if left && clears {
+            let places = places.clone();
+            // the launcher before may still be at its end, its file in use on Windows
+            std::thread::spawn(move || {
+                for _ in 0..60 {
+                    match swap::clear(&places) {
+                        Ok(()) => return,
+                        Err(why) => tracing::info!("left of the update before: {why}"),
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            });
+        }
+        mended
+    }
+
     fn read(&self, url: String, done: Box<dyn FnOnce(Result<String, Why>) + Send>) {
         std::thread::spawn(move || {
             let read = std::panic::catch_unwind(|| fetch::text(&url)).unwrap_or_else(|_| {
@@ -216,6 +311,9 @@ fn pause(wait: std::time::Duration, stop: &AtomicBool) -> bool {
     }
     !stop.load(Ordering::Relaxed)
 }
+
+/// The variable of the environment that has a debug build wait after a step of an update.
+const PAUSE_AFTER_STEP: &str = "IMAGE_DESK_UPDATE_PAUSE_AFTER_STEP";
 
 /// What a thread that panicked tells; the panic itself is in the launcher's log.
 const INTERNAL: &str = "ランチャーの内部で問題が起きました";

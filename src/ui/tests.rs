@@ -30,6 +30,7 @@ use crate::{
         shelf,
     },
     settings::{Settings, ThemeChoice},
+    update::swap::{Mended, Record},
 };
 
 /// A machine that writes down what it is asked: the test tells the window what happens through
@@ -64,7 +65,24 @@ struct Fake {
     probes: RefCell<Vec<String>>,
     /// The addresses opened in the browser.
     browsed: RefCell<Vec<String>>,
+    /// The lookups of the latest release, each with what answers it.
+    lookups: RefCell<Vec<(String, Lookup)>>,
+    /// The updates fetched, what tells the window of the last one, and its stops.
+    update_jobs: RefCell<Vec<crate::update::fetch::Job>>,
+    update_tell: RefCell<Option<crate::update::Tell>>,
+    update_stops: Arc<AtomicUsize>,
+    /// The updates put in place, and why one fails, if it does.
+    swaps: RefCell<Vec<(PathBuf, Record)>>,
+    swap_refuse: Option<String>,
+    /// The launchers started anew.
+    relaunched: RefCell<Vec<PathBuf>>,
+    /// What came of the update before, told once as the window opens, and where it was asked.
+    mended: RefCell<Option<Mended>>,
+    mend_asked: RefCell<Vec<(PathBuf, crate::update::swap::Places)>>,
 }
+
+/// What answers a lookup of the latest release.
+type Lookup = Box<dyn FnOnce(Result<semver::Version, String>) + Send>;
 
 /// What answers a catalog asked of the web.
 type Reply = Box<dyn FnOnce(Result<String, crate::fetch::Why>) + Send>;
@@ -165,6 +183,42 @@ impl Machine for Fake {
     fn open_url(&self, url: &str, _: &gpui::App) {
         self.browsed.borrow_mut().push(url.to_owned());
     }
+
+    fn latest(&self, source: String, done: Lookup) {
+        self.lookups.borrow_mut().push((source, done));
+    }
+
+    fn fetch_update(
+        &self,
+        job: crate::update::fetch::Job,
+        tell: crate::update::Tell,
+    ) -> Box<dyn Stop> {
+        self.update_jobs.borrow_mut().push(job);
+        *self.update_tell.borrow_mut() = Some(tell);
+        Box::new(Counted {
+            stops: Arc::clone(&self.update_stops),
+            kills: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    fn swap(&self, path: &Path, record: &mut Record) -> Result<(), String> {
+        self.swaps
+            .borrow_mut()
+            .push((path.to_path_buf(), record.clone()));
+        self.swap_refuse.clone().map_or(Ok(()), Err)
+    }
+
+    fn relaunch(&self, launcher: &Path, _: &mut gpui::App) -> Result<(), String> {
+        self.relaunched.borrow_mut().push(launcher.to_path_buf());
+        Ok(())
+    }
+
+    fn mend(&self, path: &Path, places: &crate::update::swap::Places) -> Option<Mended> {
+        self.mend_asked
+            .borrow_mut()
+            .push((path.to_path_buf(), places.clone()));
+        self.mended.borrow_mut().take()
+    }
 }
 
 /// A window tall enough for every group to be on the screen.
@@ -178,6 +232,8 @@ fn places(dir: &Path) -> Places {
         server_settings: dir.join("config").join("image-desk").join("config.yaml"),
         server_program: dir.join("program").join("image-desk"),
         server_state: dir.join("state").join("image-desk"),
+        launcher_program: dir.join("program").join("image-desk-launcher"),
+        update_source: "https://example.com/a/b".to_owned(),
     }
 }
 
@@ -624,10 +680,10 @@ fn comfyui_installed_is_started_answers_and_is_stopped(cx: &mut TestAppContext) 
             layout_of(&places.default_folder).python()
         );
     }
-    assert!(shows(vcx, "起動中") && shows(vcx, "応答を待っています"));
+    assert!(shows(vcx, "起動しています") && shows(vcx, "応答を待っています"));
     tell(&fake, vcx, Event::Log("Starting server".to_owned()));
     tell(&fake, vcx, Event::Answered);
-    assert!(shows(vcx, "http://127.0.0.1:8188 で応答しています"));
+    assert!(shows(vcx, "稼働中") && shows(vcx, "http://127.0.0.1:8188 で応答しています"));
     assert!(shows(vcx, "Starting server"));
     click(vcx, "button-change-folder");
     assert!(!vcx.did_prompt_for_paths(), "not while it runs");
@@ -654,12 +710,12 @@ fn comfyui_that_ends_on_its_own_is_shown_crashed_and_can_be_started_again(cx: &m
     assert!(shows(vcx, "異常終了") && shows(vcx, "シグナル 9 で終了"));
     click(vcx, "button-start");
     assert_eq!(fake.starts.borrow().len(), 2);
-    assert!(shows(vcx, "起動中"));
+    assert!(shows(vcx, "起動しています"));
 
     // what the run before tells late changes nothing
     earlier(Event::Exited("終了コード 1".to_owned()));
     vcx.run_until_parked();
-    assert!(shows(vcx, "起動中"));
+    assert!(shows(vcx, "起動しています"));
 }
 
 #[gpui::test]
@@ -1858,8 +1914,12 @@ fn one_click_starts_comfyui_and_the_server_and_the_desk_opens_once_both_answer(
         assert_eq!(serves[0].log, layout.logs().join("server.log"));
         assert_eq!(serves[0].url, "http://127.0.0.1:5020");
     }
-    assert!(shows(vcx, "ComfyUI 起動中") && shows(vcx, "サーバー 起動中"));
-    assert!(server_says(vcx, "起動中", Some("応答を待っています")));
+    assert!(shows(vcx, "ComfyUI 起動しています") && shows(vcx, "サーバー 起動しています"));
+    assert!(server_says(
+        vcx,
+        "起動しています",
+        Some("応答を待っています")
+    ));
 
     tell(&fake, vcx, Event::Answered);
     tell_server(&fake, vcx, child::Event::Answered);
@@ -1883,7 +1943,7 @@ fn one_click_starts_comfyui_and_the_server_and_the_desk_opens_once_both_answer(
     assert!(shows(vcx, "サーバー 稼働中"));
     assert!(server_says(
         vcx,
-        "起動中",
+        "稼働中",
         Some("http://127.0.0.1:5020 で応答しています")
     ));
     click(vcx, "button-open-desk");
@@ -1921,7 +1981,11 @@ fn the_server_is_started_and_stopped_alone_and_writes_its_log(cx: &mut TestAppCo
     click(vcx, "button-stop-serving");
     click(vcx, "button-serve");
     assert_eq!(fake.serves.borrow().len(), 1, "without ComfyUI");
-    assert!(server_says(vcx, "起動中", Some("応答を待っています")));
+    assert!(server_says(
+        vcx,
+        "起動しています",
+        Some("応答を待っています")
+    ));
     // the machine begins its log as it starts it
     let log = fake.serves.borrow()[0].log.clone();
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
@@ -1935,7 +1999,7 @@ fn the_server_is_started_and_stopped_alone_and_writes_its_log(cx: &mut TestAppCo
     tell_server(&fake, vcx, child::Event::Answered);
     assert!(server_says(
         vcx,
-        "起動中",
+        "稼働中",
         Some("http://127.0.0.1:5020 で応答しています")
     ));
 
@@ -1976,7 +2040,7 @@ fn a_server_that_ends_on_its_own_says_why_and_a_port_taken_is_named(cx: &mut Tes
 
     click(vcx, "button-serve");
     assert_eq!(fake.serves.borrow().len(), 2);
-    assert!(server_says(vcx, "起動中", None));
+    assert!(server_says(vcx, "起動しています", None));
     tell_server(&fake, vcx, child::Event::Answered);
     tell_server(&fake, vcx, exit("シグナル 9 で終了", None));
     assert!(server_says(vcx, "異常終了", Some("シグナル 9 で終了")));
@@ -1985,7 +2049,7 @@ fn a_server_that_ends_on_its_own_says_why_and_a_port_taken_is_named(cx: &mut Tes
     click(vcx, "button-serve");
     earlier(exit("終了コード 1", None));
     vcx.run_until_parked();
-    assert!(server_says(vcx, "起動中", None));
+    assert!(server_says(vcx, "起動しています", None));
 }
 
 #[gpui::test]
@@ -2072,7 +2136,7 @@ fn the_top_lies_inside_the_narrowest_window(cx: &mut TestAppContext) {
     vcx.simulate_resize(size(px(360.), px(300.)));
     let top = bounds(vcx, "top-bar").expect("drawn");
     assert!(
-        top.top() == px(0.) && top.bottom() <= px(150.),
+        top.top() == px(0.) && top.bottom() <= px(180.),
         "the page keeps room under it: {top:?}"
     );
     for selector in [
@@ -2080,6 +2144,9 @@ fn the_top_lies_inside_the_narrowest_window(cx: &mut TestAppContext) {
         "lamp-server",
         "button-start-all",
         "button-open-desk",
+        "update-state",
+        "button-check-update",
+        "button-update",
         "top-hint",
     ] {
         let at = bounds(vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
@@ -2226,4 +2293,293 @@ fn a_log_at_its_end_stays_there_as_the_window_narrows(cx: &mut TestAppContext) {
     vcx.simulate_resize(size(px(360.), px(TALL)));
     vcx.run_until_parked();
     assert!(last(vcx), "still at its end once its lines wrap");
+}
+
+/// The launcher's own version, and one newer.
+fn own() -> semver::Version {
+    super::update::own_version()
+}
+
+fn next() -> semver::Version {
+    semver::Version::new(own().major, own().minor + 1, 0)
+}
+
+/// Answers the lookup of the latest release asked last.
+fn answer_latest(
+    fake: &Fake,
+    vcx: &mut VisualTestContext,
+    latest: Result<semver::Version, String>,
+) {
+    let (_, done) = fake.lookups.borrow_mut().pop().expect("a lookup was asked");
+    done(latest);
+    vcx.run_until_parked();
+}
+
+/// What the update's fetch tells the window now.
+fn tell_update(fake: &Fake, vcx: &mut VisualTestContext, event: crate::update::updater::Event) {
+    let tell = fake
+        .update_tell
+        .borrow()
+        .clone()
+        .expect("an update was taken");
+    tell(event);
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_latest_release_is_looked_up_as_the_window_opens_and_on_asking(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert_eq!(fake.lookups.borrow()[0].0, "https://example.com/a/b");
+    assert!(shows(vcx, &format!("v{}・最新の版を確かめています", own())));
+    click(vcx, "button-check-update");
+    assert_eq!(fake.lookups.borrow().len(), 1, "once at a time");
+    answer_latest(&fake, vcx, Ok(own()));
+    assert!(shows(vcx, &format!("v{}・最新です", own())));
+    click(vcx, "button-update");
+    assert!(fake.update_jobs.borrow().is_empty(), "nothing newer");
+
+    click(vcx, "button-check-update");
+    answer_latest(&fake, vcx, Err("GitHub につながりません".to_owned()));
+    assert!(shows(
+        vcx,
+        &format!("v{}・最新の版を確かめられません", own())
+    ));
+    assert!(shows(
+        vcx,
+        "最新の版を確かめられません: GitHub につながりません"
+    ));
+}
+
+#[gpui::test]
+fn a_newer_release_takes_the_place_of_the_launcher_and_the_server_and_starts_them_anew(
+    cx: &mut TestAppContext,
+) {
+    use crate::update::{
+        release::{Os, asset},
+        swap::Running,
+        updater::Event as Update,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-start-all");
+    answer_latest(&fake, vcx, Ok(next()));
+    assert!(shows(
+        vcx,
+        &format!("新しい版 v{} があります（今は v{}）", next(), own())
+    ));
+    click(vcx, "button-update");
+    let layout = layout_of(&places.default_folder);
+    {
+        let jobs = fake.update_jobs.borrow();
+        assert_eq!(jobs.len(), 1);
+        let name = asset(Os::this()).unwrap().name;
+        assert_eq!(
+            jobs[0].archive,
+            format!(
+                "https://example.com/a/b/releases/download/v{}/{name}",
+                next()
+            )
+        );
+        assert_eq!(jobs[0].sha256, format!("{}.sha256", jobs[0].archive));
+        assert_eq!(jobs[0].download, layout.update());
+        assert_eq!(jobs[0].staged, places.swap().staged);
+        assert_eq!(
+            places.swap().staged,
+            dir.path().join("program").join("image-desk-update")
+        );
+    }
+    tell_update(
+        &fake,
+        vcx,
+        Update::Progress(crate::fetch::Progress::Fetched {
+            done: 12_300_000,
+            of: 40_000_000,
+        }),
+    );
+    assert!(shows(
+        vcx,
+        &format!("v{} を取得しています 12.3 / 40.0 MB", next())
+    ));
+    assert!(
+        bounds(vcx, "button-stop-update").is_some(),
+        "it can be stopped"
+    );
+    tell_update(&fake, vcx, Update::Unpacking);
+    assert!(shows(vcx, &format!("v{} を照合しています", next())));
+    tell_update(&fake, vcx, Update::Ready);
+    assert_eq!(
+        (fake.stops(), fake.serve_stops.load(Ordering::Relaxed)),
+        (1, 1),
+        "ComfyUI and the server are stopped"
+    );
+    assert!(shows(
+        vcx,
+        "入れ替えのため ComfyUI とサーバーを止めています"
+    ));
+    click(vcx, "button-start-all");
+    assert!(fake.swaps.borrow().is_empty(), "not until both have ended");
+    tell(&fake, vcx, Event::Exited("シグナル 15 で終了".to_owned()));
+    assert!(fake.swaps.borrow().is_empty());
+    tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
+    let swaps = fake.swaps.borrow();
+    assert_eq!(swaps.len(), 1);
+    assert_eq!(swaps[0].0, layout.update_record());
+    assert_eq!(
+        swaps[0].1,
+        Record {
+            from: own().to_string(),
+            to: next().to_string(),
+            running: Running {
+                comfyui: true,
+                server: true,
+            },
+            places: places.swap(),
+            done: 0,
+        }
+    );
+    assert_eq!(
+        *fake.relaunched.borrow(),
+        std::slice::from_ref(&places.launcher_program)
+    );
+    assert_eq!(
+        (fake.starts.borrow().len(), fake.serves.borrow().len()),
+        (1, 1),
+        "nothing started meanwhile"
+    );
+}
+
+#[gpui::test]
+fn an_update_whose_files_cannot_take_their_place_says_why_and_starts_again_what_ran(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake {
+        swap_refuse: Some("image-desk.exe と image-desk.exe.old の両方があります".to_owned()),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    answer_latest(&fake, vcx, Ok(next()));
+    click(vcx, "button-update");
+    tell_update(&fake, vcx, crate::update::updater::Event::Ready);
+    tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
+    assert_eq!(fake.swaps.borrow().len(), 1);
+    assert!(fake.relaunched.borrow().is_empty());
+    assert!(shows(vcx, &format!("v{} に更新できませんでした", next())));
+    assert!(shows(
+        vcx,
+        "image-desk.exe と image-desk.exe.old の両方があります"
+    ));
+    assert_eq!(fake.serves.borrow().len(), 2, "the server runs again");
+    assert!(bounds(vcx, "button-update").is_some());
+}
+
+#[gpui::test]
+fn a_fetch_of_an_update_can_be_stopped_and_one_that_failed_says_why(cx: &mut TestAppContext) {
+    use crate::update::updater::Event as Update;
+
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    answer_latest(&fake, vcx, Ok(next()));
+    click(vcx, "button-update");
+    click(vcx, "button-stop-update");
+    assert_eq!(fake.update_stops.load(Ordering::Relaxed), 1);
+    tell_update(&fake, vcx, Update::Stopped);
+    assert!(shows(
+        vcx,
+        &format!("新しい版 v{} があります（今は v{}）", next(), own())
+    ));
+
+    click(vcx, "button-update");
+    assert_eq!(fake.update_jobs.borrow().len(), 2);
+    tell_update(
+        &fake,
+        vcx,
+        Update::Failed("SHA-256 が一致しません".to_owned()),
+    );
+    assert!(shows(vcx, &format!("v{} に更新できませんでした", next())));
+    assert!(shows(vcx, "SHA-256 が一致しません"));
+    assert!(fake.swaps.borrow().is_empty());
+}
+
+#[gpui::test]
+fn an_update_waits_while_comfyui_is_installed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    answer_latest(&fake, vcx, Ok(next()));
+    click(vcx, "button-install");
+    click(vcx, "button-update");
+    assert!(fake.update_jobs.borrow().is_empty());
+    assert!(shows(
+        vcx,
+        "ComfyUI の導入・削除やモデルの取得が終わると更新できます"
+    ));
+}
+
+#[gpui::test]
+fn the_update_before_is_told_as_the_window_opens_and_what_ran_starts_again(
+    cx: &mut TestAppContext,
+) {
+    use crate::update::swap::Running;
+
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let record = |running| Record {
+        from: "0.1.0".to_owned(),
+        to: own().to_string(),
+        running,
+        places: places.swap(),
+        done: 4,
+    };
+    let fake = Rc::new(Fake::default());
+    *fake.mended.borrow_mut() = Some(Mended::Finished(record(Running {
+        comfyui: true,
+        server: true,
+    })));
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert_eq!(
+        *fake.mend_asked.borrow(),
+        [(
+            layout_of(&places.default_folder).update_record(),
+            places.swap()
+        )]
+    );
+    assert!(shows(vcx, &format!("v{} に更新しました", own())));
+    assert_eq!(
+        (fake.starts.borrow().len(), fake.serves.borrow().len()),
+        (1, 1),
+        "what ran starts again"
+    );
+
+    let mut again = TestAppContext::single();
+    let fake = Rc::new(Fake::default());
+    *fake.mended.borrow_mut() = Some(Mended::Undone(record(Running {
+        comfyui: false,
+        server: true,
+    })));
+    let (_, vcx) = open_with(&mut again, &places, Rc::clone(&fake));
+    assert!(shows(
+        vcx,
+        &format!(
+            "v{} への更新は途中で止まったため、v0.1.0 に戻しました",
+            own()
+        )
+    ));
+    assert_eq!(
+        (fake.starts.borrow().len(), fake.serves.borrow().len()),
+        (0, 1)
+    );
 }

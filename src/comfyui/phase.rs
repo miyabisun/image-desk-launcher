@@ -181,7 +181,8 @@ impl Comfy {
             Phase::Removing => "削除中",
             Phase::Installing { .. } => "導入中",
             Phase::Stopped => "停止中",
-            Phase::Starting | Phase::Running => "起動中",
+            Phase::Starting => "起動しています",
+            Phase::Running => "稼働中",
             Phase::Stopping => "停止しています",
             Phase::Crashed(_) => "異常終了",
         }
@@ -489,7 +490,7 @@ mod tests {
         let mut comfy = Comfy::found(Installed::Whole);
         assert!(comfy.begin_start());
         assert_eq!(comfy.phase, Phase::Starting);
-        assert_eq!(comfy.state(), "起動中");
+        assert_eq!(comfy.state(), "起動しています");
         assert_eq!(comfy.detail(URL).as_deref(), Some("応答を待っています"));
         assert_eq!(buttons(&comfy), (false, false, true));
         assert!(!comfy.can_change_folder());
@@ -497,7 +498,7 @@ mod tests {
 
         comfy.apply(&Event::Answered);
         assert_eq!(comfy.phase, Phase::Running);
-        assert_eq!(comfy.state(), "起動中");
+        assert_eq!(comfy.state(), "稼働中");
         assert_eq!(
             comfy.detail(URL).as_deref(),
             Some("http://127.0.0.1:8188 で応答しています")

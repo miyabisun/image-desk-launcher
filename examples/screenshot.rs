@@ -21,6 +21,7 @@ use image_desk_launcher::{
     models::download::{self, Job},
     settings::{Settings, ThemeChoice},
     ui::{Launcher, Places},
+    update,
 };
 
 /// Nothing is installed or started in the pictures.
@@ -68,6 +69,29 @@ impl Machine for Idle {
     }
 
     fn open_url(&self, _: &str, _: &gpui::App) {}
+
+    fn latest(&self, _: String, done: Box<dyn FnOnce(Result<semver::Version, String>) + Send>) {
+        // the pictures show a launcher of the latest version
+        done(Ok(
+            semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("the package has a version")
+        ));
+    }
+
+    fn fetch_update(&self, _: update::fetch::Job, _: update::Tell) -> Box<dyn Stop> {
+        Box::new(Idle)
+    }
+
+    fn swap(&self, _: &std::path::Path, _: &mut update::swap::Record) -> Result<(), String> {
+        Err("not in a picture".to_owned())
+    }
+
+    fn relaunch(&self, _: &std::path::Path, _: &mut gpui::App) -> Result<(), String> {
+        Err("not in a picture".to_owned())
+    }
+
+    fn mend(&self, _: &std::path::Path, _: &update::swap::Places) -> Option<update::swap::Mended> {
+        None
+    }
 }
 
 struct Shot {
@@ -155,6 +179,8 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
         server_settings: server.path().join("config.yaml"),
         server_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk.exe"),
         server_state: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
+        launcher_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk-launcher.exe"),
+        update_source: update::release::REPOSITORY.to_owned(),
     };
     for shot in &SHOTS {
         let settings = Settings {

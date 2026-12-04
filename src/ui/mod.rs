@@ -10,6 +10,7 @@ mod scrollbar;
 mod server;
 mod text_input;
 mod theme;
+mod update;
 // The window's tests find what is drawn by its `debug_selector`, which GPUI records in debug
 // builds alone: built with `--release` they would find nothing, so they are not built there.
 #[cfg(test)]
@@ -85,6 +86,26 @@ pub struct Places {
     pub server_program: PathBuf,
     /// Where the server keeps the pictures and their history: its own state directory.
     pub server_state: PathBuf,
+    /// The launcher's own executable, which an update takes the place of.
+    pub launcher_program: PathBuf,
+    /// Where releases are looked for (`update::release::source`).
+    pub update_source: String,
+}
+
+impl Places {
+    /// Where an update moves the server and the launcher, and unpacks them first: beside them.
+    #[must_use]
+    pub fn swap(&self) -> crate::update::swap::Places {
+        let beside = self
+            .launcher_program
+            .parent()
+            .map_or_else(PathBuf::new, Path::to_path_buf);
+        crate::update::swap::Places {
+            server: self.server_program.clone(),
+            launcher: self.launcher_program.clone(),
+            staged: beside.join(crate::update::swap::STAGED),
+        }
+    }
 }
 
 impl Places {
@@ -101,16 +122,16 @@ impl Places {
         let system = System::this();
         let var = |key: &str| std::env::var_os(key);
         // the server comes in the same folder as the launcher
-        let beside = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(Path::to_path_buf))
-            .unwrap_or_default();
+        let exe = std::env::current_exe().unwrap_or_default();
+        let beside = exe.parent().map(Path::to_path_buf).unwrap_or_default();
         Self {
             settings: launcher(system, var).expect("the environment names a settings folder"),
             default_folder: install(system, var).expect("the environment names a data folder"),
             server_settings: config(system, var).expect("the environment names a settings folder"),
             server_program: server_program(&beside, system),
             server_state: state(system, var).expect("the environment names a state folder"),
+            launcher_program: exe,
+            update_source: crate::update::release::source(var),
         }
     }
 }
@@ -185,6 +206,12 @@ pub struct Launcher {
     serve_generation: u64,
     /// Whether ComfyUI and the server answered the last time they were asked.
     answers: server::Answers,
+    /// Where the update stands, what stops its fetch, which of its fetches is heeded, and what
+    /// ran before it.
+    updater: crate::update::updater::Updater,
+    updating: Option<Box<dyn Stop>>,
+    update_generation: u64,
+    before_update: crate::update::swap::Running,
     focus: FocusHandle,
     _subscriptions: [Subscription; 3],
 }
@@ -213,6 +240,9 @@ impl Launcher {
             }
             if let Some(serving) = this.serving.take() {
                 serving.kill();
+            }
+            if let Some(updating) = this.updating.take() {
+                updating.kill();
             }
             if let Some(fetching) = this.fetching.take() {
                 fetching.kill();
@@ -273,11 +303,17 @@ impl Launcher {
             serve_feed: widgets::Feed::new(LOG_LINES),
             serve_generation: 0,
             answers: server::Answers::default(),
+            updater: crate::update::updater::Updater::new(update::own_version()),
+            updating: None,
+            update_generation: 0,
+            before_update: crate::update::swap::Running::default(),
             focus,
             _subscriptions: [quit, submitted, changed],
         };
         launcher.read_catalogs(cx);
         launcher.look_at_folder();
+        launcher.mend_update(cx);
+        launcher.check_update(cx);
         Self::watch_answers(cx);
         launcher
     }
@@ -362,7 +398,7 @@ impl Launcher {
 
     /// Starts ComfyUI.
     fn start(&mut self, cx: &mut Context<Self>) {
-        if !self.comfy.begin_start() {
+        if self.update_takes_over() || !self.comfy.begin_start() {
             return;
         }
         let launch = launch(&self.layout(), self.settings.comfyui_port);
@@ -402,6 +438,7 @@ impl Launcher {
                 let heeded = this.update(cx, |this, cx| {
                     if this.generation == generation {
                         this.heed(event);
+                        this.swap_when_stopped(cx);
                         cx.notify();
                     }
                 });

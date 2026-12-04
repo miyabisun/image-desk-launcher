@@ -77,7 +77,8 @@ impl Serve {
     pub fn state(&self) -> &'static str {
         match self.phase {
             Phase::Stopped => "停止中",
-            Phase::Starting | Phase::Running => "起動中",
+            Phase::Starting => "起動しています",
+            Phase::Running => "稼働中",
             Phase::Stopping => "停止しています",
             Phase::Crashed(_) => "異常終了",
         }
@@ -136,14 +137,14 @@ mod tests {
         let mut serve = Serve::default();
         assert!(serve.begin_start());
         assert!(!serve.begin_start(), "once");
-        assert_eq!(serve.state(), "起動中");
+        assert_eq!(serve.state(), "起動しています");
         assert_eq!(serve.detail(URL).as_deref(), Some("応答を待っています"));
         assert_eq!(buttons(&serve), (false, true));
         serve.apply(&Event::Log("server listening".to_owned()), 5020);
         assert_eq!(serve.phase, Phase::Starting);
         serve.apply(&Event::Answered, 5020);
         assert_eq!(serve.phase, Phase::Running);
-        assert_eq!(serve.state(), "起動中");
+        assert_eq!(serve.state(), "稼働中");
         assert_eq!(
             serve.detail(URL).as_deref(),
             Some("http://127.0.0.1:5020 で応答しています")

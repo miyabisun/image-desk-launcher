@@ -23,6 +23,8 @@ async-channel = "2.5.0"
 # The archives of uv (a zip on Windows, a gzipped tar elsewhere), ComfyUI and its custom nodes.
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+# The versions of the releases, compared to the launcher's own to know a newer one.
+semver = "1.0.28"
 serde.workspace = true
 serde_norway.workspace = true
 sha2 = "0.10.9"

@@ -144,7 +144,7 @@ pub fn answer(status: u16, range: Option<&str>, from: u64, size: u64) -> Answer 
 }
 
 /// The client the launcher fetches with.
-fn client() -> Result<reqwest::blocking::Client, String> {
+pub(crate) fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(30))
