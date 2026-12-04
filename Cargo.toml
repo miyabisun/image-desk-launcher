@@ -17,6 +17,8 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features =
 image-desk-catalog = { path = "../catalog" }
 # The server's settings file, into which the launcher writes what it keeps for the server.
 image-desk-config = { path = "../config" }
+# The files of image-desk's own custom nodes, which the launcher writes into ComfyUI.
+image-desk-nodes = { path = "../nodes" }
 image-desk-paths = { path = "../paths" }
 # What the threads that install and run ComfyUI tell the window.
 async-channel = "2.5.0"

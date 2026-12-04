@@ -66,17 +66,13 @@ pub struct Node {
 pub enum Origin {
     /// Its publisher's archive, at a commit.
     Fetched(Archive),
-    /// The launcher itself, which carries its files (`nodes/<name>/` of the launcher's crate):
-    /// always of the launcher's version, and fetched from nowhere.
+    /// The launcher itself, which carries its files (`image-desk-nodes`): always of the
+    /// launcher's version, and fetched from nowhere.
     Carried(&'static [Carried]),
 }
 
 /// A file of a node the launcher carries: its name in the node's folder, and what it holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Carried {
-    pub name: &'static str,
-    pub text: &'static str,
-}
+pub use image_desk_nodes::File as Carried;
 
 impl Origin {
     /// What a mark names it by: the archive's checksum, or that of the files carried.
@@ -240,34 +236,9 @@ const NODES: [Node; 4] = [
         requirements: false,
     },
     Node {
-        name: "image-desk-ben3",
-        origin: Origin::Carried(&BEN3),
+        name: image_desk_nodes::BEN3.name,
+        origin: Origin::Carried(image_desk_nodes::BEN3.files),
         requirements: true,
-    },
-];
-
-/// The files of image-desk's node of BEN3, as ComfyUI loads them, with what it needs and its
-/// notice; its tests stay in the crate.
-const BEN3: [Carried; 5] = [
-    Carried {
-        name: "__init__.py",
-        text: include_str!("../../nodes/image-desk-ben3/__init__.py"),
-    },
-    Carried {
-        name: "compat.py",
-        text: include_str!("../../nodes/image-desk-ben3/compat.py"),
-    },
-    Carried {
-        name: "model.py",
-        text: include_str!("../../nodes/image-desk-ben3/model.py"),
-    },
-    Carried {
-        name: "requirements.txt",
-        text: include_str!("../../nodes/image-desk-ben3/requirements.txt"),
-    },
-    Carried {
-        name: "LICENSE",
-        text: include_str!("../../nodes/image-desk-ben3/LICENSE"),
     },
 ];
 
