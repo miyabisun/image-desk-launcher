@@ -199,11 +199,11 @@ pub const PINS: Pins = Pins {
 /// round its mask to be drawn again and puts it back (`InpaintCropImproved`,
 /// `InpaintStitchImproved`); KSR-Unofficial runs Kandinsky `ImageSR` 2.0, the tool that makes a
 /// picture twice as large (`KandinskySRModelLoader`, `KandinskySRUpscale`), each at the commit
-/// agent-hub's ComfyUI has; and image-desk's own node of BEN3, the tool that takes a picture's
-/// background out (`BEN3RemoveBackground`), carried in the launcher. Pure Python: nothing is
-/// compiled. Inpaint Crop and Stitch and KSR-Unofficial need no package beyond ComfyUI's
-/// (KSR-Unofficial's `pyproject.toml` lists none, and its README says so); the node of BEN3
-/// needs transformers' `DINOv3ViTModel` and `OpenCV`.
+/// image-desk's graphs are made and tried with; and image-desk's own node of BEN3, the tool that
+/// takes a picture's background out (`BEN3RemoveBackground`), carried in the launcher. Pure
+/// Python: nothing is compiled. Inpaint Crop and Stitch and KSR-Unofficial need no package beyond
+/// ComfyUI's (KSR-Unofficial's `pyproject.toml` lists none, and its README says so); the node of
+/// BEN3 needs transformers' `DINOv3ViTModel` and `OpenCV`.
 const NODES: [Node; 4] = [
     Node {
         name: "ComfyUI-GGUF",
