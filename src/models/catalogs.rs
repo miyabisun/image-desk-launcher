@@ -145,6 +145,12 @@ pub fn entry(text: &str, listed: &[String]) -> Result<String, String> {
             "http:// か https:// で始まる URL か、ファイルの絶対パスを入れてください".to_owned(),
         );
     }
+    if web && image_desk_catalog::web_checked(text).is_err() {
+        return Err(
+            "https:// で始まる URL にしてください（http はこの PC の 127.0.0.1・localhost だけ）"
+                .to_owned(),
+        );
+    }
     if listed.iter().any(|entry| entry == text) {
         return Err("このカタログは追加してあります".to_owned());
     }
@@ -373,6 +379,7 @@ mod tests {
             ("   ", "URL"),
             ("models.yaml", "絶対パス"),
             ("ftp://example.com/models.yaml", "絶対パス"),
+            ("http://example.com/models.yaml", "https"),
         ] {
             let error = entry(text, &[]).unwrap_err();
             assert!(error.contains(why), "{text:?}: {error}");

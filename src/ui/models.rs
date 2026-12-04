@@ -120,6 +120,14 @@ impl Launcher {
                 read: catalogs::read_file(&path),
                 copy: None,
             },
+            // one listed before by hand, which is not fetched
+            Source::Web(url) if let Err(why) = image_desk_catalog::web_checked(&url) => Listed {
+                read: Read::Failed(crate::fetch::Why {
+                    short: "https ではありません".to_owned(),
+                    full: why,
+                }),
+                copy: None,
+            },
             Source::Web(url) => {
                 let copy = std::fs::read_to_string(self.copy_of(&url)).ok();
                 self.read_web(entry.clone(), url, cx);
