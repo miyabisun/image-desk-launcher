@@ -2160,7 +2160,7 @@ fn the_server_answers_on_the_port_and_with_the_switches_kept_in_the_settings(
     std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
     std::fs::write(
         &places.settings,
-        "server_port: 5937\nrestricted_categories: false\nvideo_desk: true\n",
+        "server_port: 5937\nrestricted_categories: false\nvideo_desk: true\nvideo_desk_url: http://192.0.2.1:5018\n",
     )
     .unwrap();
     let fake = Rc::new(Fake::default());
@@ -2183,7 +2183,7 @@ fn the_server_answers_on_the_port_and_with_the_switches_kept_in_the_settings(
             ("HOST", "127.0.0.1"),
             ("PORT", "5937"),
             ("IMAGE_DESK_RESTRICTED_CATEGORIES", "off"),
-            ("IMAGE_DESK_VIDEO_DESK", "on"),
+            ("IMAGE_DESK_VIDEO_DESK", "http://192.0.2.1:5018"),
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
     );
