@@ -387,8 +387,8 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 ```
 
-Run them before every commit: GitHub Actions does not run these checks. The tests of the window
-run in GPUI's test platform, with no display.
+Run them before every commit: no push runs them on GitHub Actions. The tests of the window run in
+GPUI's test platform, with no display.
 
 To look at the window as GPUI draws it, run the following on Linux. It lays the window out with
 the real text system, draws it in the dark and light themes, at its smallest size and tall enough
@@ -397,6 +397,45 @@ files into the folder given.
 
 ```sh
 cargo run --example screenshot -- /tmp/launcher-pictures
+```
+
+To try an update against the real releases on GitHub, run the following. It takes the update with
+the calls **更新** makes: it looks up the latest releases, fetches the archive of what is newer (and
+of the server when none is in the folder), checks it against its SHA-256, unpacks its executable,
+asks its version, and puts it in place in the folder given. As the launcher does, it fetches into
+and leaves the record of the update in `update/` of this user's default install folder, which the
+launcher mends as it starts: point `LOCALAPPDATA` (`XDG_DATA_HOME` on Linux) at an empty folder
+to keep it apart from an install. Given a version older than the launcher's latest release, it
+takes the launcher as well, as an update from that launcher would. It fails unless the server in
+the folder then tells the version of image-desk's latest release.
+
+```sh
+cargo run --example update -- /tmp/launcher-folder [VERSION]
+```
+
+### On Windows
+
+The checks above run on Linux. The workflow
+[`.github/workflows/windows.yml`](.github/workflows/windows.yml), run by hand, tries the launcher
+on a Windows runner of GitHub Actions:
+
+1. `cargo test --locked`. The tests that run fake programs as scripts of the shell run on Unix
+   alone; steps 2 and 3 run the real ones.
+2. The server installed into an empty folder with `examples/update.rs` from image-desk's latest
+   release, and its `image-desk.exe --version` compared with that release.
+3. The launcher built as it is released, started from that folder with `APPDATA`, `LOCALAPPDATA`
+   and `USERPROFILE` in a temporary folder. It has to run for 40 seconds and log its start, the
+   install it mended and the version the server told, with no panic. While it runs,
+   `examples/update.rs` takes the launcher's latest release as from an older launcher: the
+   running executable is put aside as `.old` and the new one put in its place, then the new one
+   is started, and has to remove the one put aside once the old one has ended.
+
+Pictures of the launcher's window, as it first opens and after the update, are kept as the
+artifact `launcher-window` for a week. It runs on no push and gates no release: run it before
+releasing a change to what the launcher does on Windows (its processes, files and update).
+
+```sh
+gh workflow run windows.yml
 ```
 
 ## Locks of ComfyUI's packages
@@ -439,8 +478,9 @@ a workflow artifact only. The server is released from image-desk's repository.
 
 ```text
 .
-├── .github/workflows/  # The release build for Windows
-├── examples/           # screenshot.rs (pictures of the window) and lock.rs (the locks)
+├── .github/workflows/  # The release build for Windows, and the checks on Windows run by hand
+├── examples/           # screenshot.rs (pictures of the window), lock.rs (the locks) and
+│                       #   update.rs (an update from the real releases)
 ├── locks/              # PyTorch and the packages ComfyUI is installed with, with the hashes of their files
 ├── src/
 │   ├── child/          # Programs started and stopped with what they start, and the lines they write
