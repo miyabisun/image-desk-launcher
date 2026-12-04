@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn the_other_settings_of_the_file_stay_and_the_launcher_s_take_their_place() {
-        let existing = "comfyui: http://127.0.0.1:8187\ncatalogs: [by-hand.yaml]\nmanage_models: false\ntag_sources: mirror/tags.yaml\ncomfyui_models: /elsewhere/models\n";
+        let existing = "comfyui: http://127.0.0.1:8187\ncatalogs: [by-hand.yaml]\nmanage_models: false\ntag_sources: mirror/tags.yaml\ncomfyui_models: /elsewhere/models\nhosts: [desk.example.ts.net]\n";
         let text = rewrite(Some(existing), &told_of(&[], MODELS))
             .unwrap()
             .expect("written");
@@ -184,6 +184,7 @@ mod tests {
                 tag_sources: Some("mirror/tags.yaml".to_owned()),
                 comfyui_models: Some(MODELS.to_owned()),
                 llm: None,
+                hosts: vec!["desk.example.ts.net".to_owned()],
             })
         );
     }
