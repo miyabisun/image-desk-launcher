@@ -4,10 +4,11 @@
 //!
 //!   cargo run -p image-desk-launcher --example screenshot -- DIR
 //!
-//! writes into DIR, at a scale of 2 (as a display of 200%): `launcher-dark.png` (Sumi, the default folder),
-//! `launcher-light.png` (Kinari, a folder chosen on another drive), `launcher-narrow.png`
-//! (Sumi at the smallest size, with a long folder and a settings file that could not be read)
-//! and the whole page with the models, `launcher-whole.png` (Kinari) and
+//! writes into DIR, at a scale of 2 (as a display of 200%): `launcher-dark.png` (Sumi, the default
+//! folder, the launcher and the server of their latest releases), `launcher-light.png` (Kinari, a
+//! folder chosen on another drive, the server not installed yet), `launcher-narrow.png` (Sumi at
+//! the smallest size, with a long folder, a settings file that could not be read, and newer
+//! releases of both) and the whole page with the models, `launcher-whole.png` (Kinari) and
 //! `launcher-whole-narrow.png` (Sumi, at the smallest width).
 
 use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
@@ -21,18 +22,39 @@ use image_desk_launcher::{
     models::download::{self, Job},
     settings::{Settings, ThemeChoice},
     ui::{Launcher, Places},
-    update,
+    update::{
+        self,
+        release::{Latest, Os, Program},
+        updater::Installed,
+    },
 };
 
-/// Nothing is installed or started in the pictures.
+/// What would stop a piece of work: nothing is installed or started in the pictures.
 struct Idle;
+
+/// What the server beside the launcher and the latest releases are in a picture.
+#[derive(Clone, Copy)]
+enum Releases {
+    /// The launcher and the server are of their latest releases.
+    Latest,
+    /// No server is installed yet.
+    NoServer,
+    /// Both have newer releases.
+    Newer,
+}
+
+/// The machine of a picture: nothing is installed or started, and the update stands as
+/// `releases` says.
+struct Still {
+    releases: Releases,
+}
 
 impl Stop for Idle {
     fn stop(&self) {}
     fn kill(&self) {}
 }
 
-impl Machine for Idle {
+impl Machine for Still {
     fn install(&self, _: Plan, _: Layout, _: Tell) -> Box<dyn Stop> {
         Box::new(Idle)
     }
@@ -70,11 +92,26 @@ impl Machine for Idle {
 
     fn open_url(&self, _: &str, _: &gpui::App) {}
 
-    fn latest(&self, _: String, done: Box<dyn FnOnce(Result<semver::Version, String>) + Send>) {
-        // the pictures show a launcher of the latest version
-        done(Ok(
-            semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("the package has a version")
-        ));
+    fn latest(&self, source: String, done: Box<dyn FnOnce(Result<Latest, String>) + Send>) {
+        let own =
+            semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("the package has a version");
+        let latest = if source.ends_with(Program::Launcher.repository()) {
+            match self.releases {
+                Releases::Newer => semver::Version::new(own.major, own.minor + 1, 0),
+                Releases::Latest | Releases::NoServer => own,
+            }
+        } else {
+            semver::Version::new(0, 2, 0)
+        };
+        done(Ok(Latest::Release(latest)));
+    }
+
+    fn installed(&self, _: PathBuf, done: Box<dyn FnOnce(Installed) + Send>) {
+        done(match self.releases {
+            Releases::Latest => Installed::Version(semver::Version::new(0, 2, 0)),
+            Releases::NoServer => Installed::Absent,
+            Releases::Newer => Installed::Version(semver::Version::new(0, 1, 3)),
+        });
     }
 
     fn fetch_update(&self, _: update::fetch::Job, _: update::Tell) -> Box<dyn Stop> {
@@ -105,6 +142,7 @@ struct Shot {
     theme: ThemeChoice,
     install_folder: Option<&'static str>,
     settings_trouble: Option<&'static str>,
+    releases: Releases,
 }
 
 const SHOTS: [Shot; 5] = [
@@ -115,6 +153,7 @@ const SHOTS: [Shot; 5] = [
         theme: ThemeChoice::Dark,
         install_folder: None,
         settings_trouble: None,
+        releases: Releases::Latest,
     },
     Shot {
         file: "launcher-light.png",
@@ -123,6 +162,7 @@ const SHOTS: [Shot; 5] = [
         theme: ThemeChoice::Light,
         install_folder: Some(r"D:\image-desk"),
         settings_trouble: None,
+        releases: Releases::NoServer,
     },
     Shot {
         file: "launcher-narrow.png",
@@ -133,6 +173,7 @@ const SHOTS: [Shot; 5] = [
         settings_trouble: Some(
             r"C:\Users\you\AppData\Roaming\image-desk\launcher.yaml: did not find expected ',' or ']'",
         ),
+        releases: Releases::Newer,
     },
     Shot {
         file: "launcher-whole.png",
@@ -141,6 +182,7 @@ const SHOTS: [Shot; 5] = [
         theme: ThemeChoice::Light,
         install_folder: None,
         settings_trouble: None,
+        releases: Releases::Latest,
     },
     Shot {
         file: "launcher-whole-narrow.png",
@@ -149,6 +191,7 @@ const SHOTS: [Shot; 5] = [
         theme: ThemeChoice::Dark,
         install_folder: None,
         settings_trouble: None,
+        releases: Releases::Latest,
     },
 ];
 
@@ -184,7 +227,8 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
         server_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk.exe"),
         server_state: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
         launcher_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk-launcher.exe"),
-        update_source: update::release::REPOSITORY.to_owned(),
+        update_host: update::release::GITHUB.to_owned(),
+        os: Os::Windows,
     };
     for shot in &SHOTS {
         let settings = Settings {
@@ -199,7 +243,9 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
                     places,
                     settings,
                     shot.settings_trouble.map(str::to_owned),
-                    Rc::new(Idle),
+                    Rc::new(Still {
+                        releases: shot.releases,
+                    }),
                     window,
                     cx,
                 )

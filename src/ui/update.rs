@@ -1,7 +1,9 @@
-//! The update in the window: the latest release looked up as the window opens and when asked,
-//! its archive fetched and checked on asking, ComfyUI and the server stopped, the files put in
-//! their place and the launcher started anew, which starts again what ran before. A record of an
-//! update cut off is mended as the window opens. All of it is told in a row of the top.
+//! The update in the window: the server beside the launcher asked its version and the latest
+//! releases of both looked up as the window opens and when asked; on asking, the archives of what
+//! is newer (or of the server, when none is installed) fetched and checked, ComfyUI and the server
+//! stopped, the files put in their place and the launcher started anew, which starts again what
+//! ran before. A record of an update cut off is mended as the window opens. All of it is told in
+//! a row of the top.
 
 use std::sync::Arc;
 
@@ -20,10 +22,9 @@ use crate::{
     comfyui::phase::Phase as ComfyPhase,
     server::phase::Phase,
     update::{
-        fetch::Job,
-        release::{Os, asset, files},
-        swap::{Mended, Record, Running},
-        updater::{Doing, Event, Line},
+        fetch::{Job, parts},
+        swap::{Mended, Running},
+        updater::{Doing, Event, mended},
     },
 };
 
@@ -33,30 +34,52 @@ pub(super) fn own_version() -> Version {
 }
 
 impl Launcher {
-    /// Looks up the latest release, if it can be now.
+    /// Asks the server beside the launcher its version and looks up the latest releases, if they
+    /// can be looked up now.
     pub(super) fn check_update(&mut self, cx: &mut Context<Self>) {
-        if !self.updater.begin_check() {
+        let Some(programs) = self.updater.begin_check() else {
             return;
-        }
+        };
         let (send, answer) = async_channel::bounded(1);
-        self.machine.latest(
-            self.places.update_source.clone(),
-            Box::new(move |latest| {
-                let _ = send.try_send(latest);
+        self.machine.installed(
+            self.places.server_program.clone(),
+            Box::new(move |installed| {
+                let _ = send.try_send(installed);
             }),
         );
         cx.spawn(async move |this, cx| {
-            if let Ok(latest) = answer.recv().await {
+            if let Ok(installed) = answer.recv().await {
                 let _ = this.update(cx, |this, cx| {
-                    if let Err(why) = &latest {
-                        tracing::info!("the latest release cannot be looked up: {why}");
-                    }
-                    this.updater.checked(latest);
+                    tracing::info!("the server beside the launcher: {installed:?}");
+                    this.updater.found(installed);
                     cx.notify();
                 });
             }
         })
         .detach();
+        for program in programs {
+            let (send, answer) = async_channel::bounded(1);
+            self.machine.latest(
+                program.source(&self.places.update_host),
+                Box::new(move |latest| {
+                    let _ = send.try_send(latest);
+                }),
+            );
+            cx.spawn(async move |this, cx| {
+                if let Ok(latest) = answer.recv().await {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Err(why) = &latest {
+                            tracing::info!(
+                                "the latest release of the {program:?} cannot be looked up: {why}"
+                            );
+                        }
+                        this.updater.checked(program, latest);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -83,27 +106,24 @@ impl Launcher {
         }
     }
 
-    /// Begins to take the update to the latest release, if it can be now.
+    /// Begins to take the update to the latest releases, if it can be now.
     fn take_update(&mut self, cx: &mut Context<Self>) {
-        let Some(version) = self.updater.begin_update(self.update_holds()) else {
+        let Some(taking) = self.updater.begin_update(self.update_holds()) else {
             return;
         };
-        let Some(asset) = asset(Os::this()) else {
-            self.updater
-                .failed("このシステム向けの更新の成果物はありません".to_owned());
-            cx.notify();
-            return;
-        };
-        let (archive, sha256) = files(&self.places.update_source, &version, &asset);
         let job = Job {
-            version,
-            asset,
-            archive,
-            sha256,
+            parts: parts(&taking, self.places.os, &self.places.update_host),
             download: self.layout().update(),
             staged: self.places.swap().staged,
         };
-        tracing::info!("the update to {} is taken: {}", job.version, job.archive);
+        for part in &job.parts {
+            tracing::info!(
+                "the update takes the {:?} of {}: {}",
+                part.program,
+                part.version,
+                part.archive
+            );
+        }
         self.update_generation += 1;
         let generation = self.update_generation;
         let (send, events) = async_channel::unbounded::<Event>();
@@ -141,7 +161,7 @@ impl Launcher {
                 self.updating = None;
             }
             Event::Stopped => self.updating = None,
-            Event::Progress(_) | Event::Waiting { .. } | Event::Unpacking => {}
+            Event::Progress(..) | Event::Waiting { .. } | Event::Unpacking(_) => {}
         }
         cx.notify();
     }
@@ -173,18 +193,15 @@ impl Launcher {
         }
         self.updater.swapping();
         cx.notify();
-        let Some(to) = self.taking() else {
+        let Some(mut record) = self.updater.record(self.before_update, self.places.swap()) else {
             return;
         };
-        let mut record = Record {
-            from: self.updater.current.to_string(),
-            to: to.to_string(),
-            running: self.before_update,
-            places: self.places.swap(),
-            done: 0,
-        };
         let path = self.layout().update_record();
-        tracing::info!("the files of {to} take their place");
+        tracing::info!(
+            "the files of the update take their place: the launcher {:?}, the server {:?}",
+            record.launcher,
+            record.server
+        );
         if let Err(why) = self.machine.swap(&path, &mut record) {
             tracing::warn!("the files of the update cannot take their place: {why}");
             self.updater.failed(why);
@@ -195,16 +212,8 @@ impl Launcher {
         if let Err(why) = self.machine.relaunch(&launcher, cx) {
             tracing::warn!("the launcher cannot be started anew: {why}");
             self.updater.failed(format!(
-                "新しい版のランチャーを起動できませんでした。ランチャーを開き直してください: {why}"
+                "ランチャーを起動し直せませんでした。ランチャーを開き直してください: {why}"
             ));
-        }
-    }
-
-    /// The version the update takes.
-    fn taking(&self) -> Option<Version> {
-        match &self.updater.known {
-            crate::update::updater::Known::Newer(version) => Some(version.clone()),
-            _ => None,
         }
     }
 
@@ -220,33 +229,15 @@ impl Launcher {
 
     /// Mends the record of an update cut off, and starts again what ran before an update.
     pub(super) fn mend_update(&mut self, cx: &mut Context<Self>) {
-        let Some(mended) = self
+        let Some(done) = self
             .machine
             .mend(&self.layout().update_record(), &self.places.swap())
         else {
             return;
         };
-        tracing::info!("the update before: {mended:?}");
-        let quiet = |text: String| Line {
-            text,
-            failed: false,
-        };
-        self.updater.note = Some(match &mended {
-            Mended::Finished(record) => quiet(format!("v{} に更新しました", record.to)),
-            Mended::Undone(record) => quiet(format!(
-                "v{} への更新は途中で止まったため、v{} に戻しました",
-                record.to, record.from
-            )),
-            Mended::Dropped(record) => quiet(format!(
-                "この版と合わない更新（v{} から v{}）の記録を片付けました",
-                record.from, record.to
-            )),
-            Mended::Failed(why) => Line {
-                text: format!("前回の更新を直せませんでした: {why}"),
-                failed: true,
-            },
-        });
-        if let Mended::Finished(record) | Mended::Undone(record) = mended {
+        tracing::info!("the update before: {done:?}");
+        self.updater.note = Some(mended(&done));
+        if let Mended::Finished(record) | Mended::Undone(record) = done {
             self.start_again(record.running, cx);
         }
     }

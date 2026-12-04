@@ -197,6 +197,11 @@ impl Launcher {
             ComfyPhase::Stopping | ComfyPhase::Removing => Ready::Busy,
         };
         let server = match &self.serve.phase {
+            Phase::Stopped | Phase::Crashed(_)
+                if self.updater.installed == crate::update::updater::Installed::Absent =>
+            {
+                Ready::Absent
+            }
             Phase::Stopped | Phase::Crashed(_) => Ready::Startable,
             Phase::Starting | Phase::Running => Ready::Going,
             Phase::Stopping => Ready::Busy,

@@ -30,7 +30,11 @@ use crate::{
         shelf,
     },
     settings::{Settings, ThemeChoice},
-    update::swap::{Mended, Record},
+    update::{
+        release::{Latest, Os, Program},
+        swap::{Mended, NewServer, Record},
+        updater::Installed,
+    },
 };
 
 /// A machine that writes down what it is asked: the test tells the window what happens through
@@ -65,8 +69,10 @@ struct Fake {
     probes: RefCell<Vec<String>>,
     /// The addresses opened in the browser.
     browsed: RefCell<Vec<String>>,
-    /// The lookups of the latest release, each with what answers it.
+    /// The lookups of the latest releases, each with what answers it.
     lookups: RefCell<Vec<(String, Lookup)>>,
+    /// The asks of the server's version, each with what answers it.
+    versions_asked: RefCell<Vec<(PathBuf, Asked)>>,
     /// The updates fetched, what tells the window of the last one, and its stops.
     update_jobs: RefCell<Vec<crate::update::fetch::Job>>,
     update_tell: RefCell<Option<crate::update::Tell>>,
@@ -82,7 +88,10 @@ struct Fake {
 }
 
 /// What answers a lookup of the latest release.
-type Lookup = Box<dyn FnOnce(Result<semver::Version, String>) + Send>;
+type Lookup = Box<dyn FnOnce(Result<Latest, String>) + Send>;
+
+/// What answers the ask of the server's version.
+type Asked = Box<dyn FnOnce(Installed) + Send>;
 
 /// What answers a catalog asked of the web.
 type Reply = Box<dyn FnOnce(Result<String, crate::fetch::Why>) + Send>;
@@ -188,6 +197,10 @@ impl Machine for Fake {
         self.lookups.borrow_mut().push((source, done));
     }
 
+    fn installed(&self, program: PathBuf, done: Asked) {
+        self.versions_asked.borrow_mut().push((program, done));
+    }
+
     fn fetch_update(
         &self,
         job: crate::update::fetch::Job,
@@ -237,7 +250,9 @@ fn places(dir: &Path) -> Places {
         server_program: dir.join("program").join("image-desk"),
         server_state: dir.join("state").join("image-desk"),
         launcher_program: dir.join("program").join("image-desk-launcher"),
-        update_source: "https://example.com/a/b".to_owned(),
+        update_host: "https://example.com".to_owned(),
+        // where the releases have archives of both
+        os: Os::Windows,
     }
 }
 
@@ -2252,13 +2267,13 @@ fn the_top_lies_inside_the_narrowest_window(cx: &mut TestAppContext) {
         "the page keeps room under it: {top:?}"
     );
     // the longest it says of the update wraps inside it
-    answer_latest(
-        &fake,
-        vcx,
-        Err("GitHub が HTTP 429 を返しました（回数の制限かもしれません）".to_owned()),
-    );
+    let busy = || Err("GitHub が HTTP 429 を返しました（回数の制限かもしれません）".to_owned());
+    answer_installed(&fake, vcx, Installed::Version(server_version()));
+    answer_latest(&fake, vcx, Program::Launcher, busy());
+    answer_latest(&fake, vcx, Program::Server, busy());
     let top = bounds(vcx, "top-bar").expect("drawn");
-    assert!(top.bottom() <= px(240.), "{top:?}");
+    // three lines of it, as the real text system lays it out too (242px in its pictures)
+    assert!(top.bottom() <= px(245.), "{top:?}");
     for selector in [
         "lamp-comfyui",
         "lamp-server",
@@ -2425,15 +2440,68 @@ fn next() -> semver::Version {
     semver::Version::new(own().major, own().minor + 1, 0)
 }
 
-/// Answers the lookup of the latest release asked last.
+/// The version of the server beside the launcher, and one newer.
+fn server_version() -> semver::Version {
+    semver::Version::new(0, 1, 3)
+}
+
+fn next_server() -> semver::Version {
+    semver::Version::new(0, 2, 0)
+}
+
+/// Answers the lookup of the latest release of `program` asked last.
 fn answer_latest(
     fake: &Fake,
     vcx: &mut VisualTestContext,
-    latest: Result<semver::Version, String>,
+    program: Program,
+    latest: Result<Latest, String>,
 ) {
-    let (_, done) = fake.lookups.borrow_mut().pop().expect("a lookup was asked");
+    let source = program.source("https://example.com");
+    let done = {
+        let mut lookups = fake.lookups.borrow_mut();
+        let at = lookups
+            .iter()
+            .rposition(|(asked, _)| *asked == source)
+            .unwrap_or_else(|| panic!("{source} was looked up"));
+        lookups.remove(at).1
+    };
     done(latest);
     vcx.run_until_parked();
+}
+
+/// Answers the ask of the server's version made last.
+fn answer_installed(fake: &Fake, vcx: &mut VisualTestContext, installed: Installed) {
+    let (_, done) = fake
+        .versions_asked
+        .borrow_mut()
+        .pop()
+        .expect("the server was asked");
+    done(installed);
+    vcx.run_until_parked();
+}
+
+/// Answers what the window asks as it opens: the server beside the launcher is `installed`, and
+/// the latest releases are `launcher` and `server`.
+fn looked_up(
+    fake: &Fake,
+    vcx: &mut VisualTestContext,
+    installed: Installed,
+    launcher: &semver::Version,
+    server: &semver::Version,
+) {
+    answer_installed(fake, vcx, installed);
+    answer_latest(
+        fake,
+        vcx,
+        Program::Launcher,
+        Ok(Latest::Release(launcher.clone())),
+    );
+    answer_latest(
+        fake,
+        vcx,
+        Program::Server,
+        Ok(Latest::Release(server.clone())),
+    );
 }
 
 /// What the update's fetch tells the window now.
@@ -2448,26 +2516,61 @@ fn tell_update(fake: &Fake, vcx: &mut VisualTestContext, event: crate::update::u
 }
 
 #[gpui::test]
-fn the_latest_release_is_looked_up_as_the_window_opens_and_on_asking(cx: &mut TestAppContext) {
+fn the_latest_releases_are_looked_up_as_the_window_opens_and_on_asking(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    assert_eq!(fake.lookups.borrow()[0].0, "https://example.com/a/b");
-    assert!(shows(vcx, &format!("v{}・最新の版を確かめています", own())));
+    let sources = |fake: &Fake| -> Vec<String> {
+        fake.lookups
+            .borrow()
+            .iter()
+            .map(|(source, _)| source.clone())
+            .collect()
+    };
+    assert_eq!(
+        sources(&fake),
+        [
+            "https://example.com/miyabisun/image-desk-launcher",
+            "https://example.com/miyabi-sunny-side/image-desk"
+        ]
+    );
+    assert_eq!(fake.versions_asked.borrow()[0].0, places.server_program);
+    assert!(shows(
+        vcx,
+        &format!("ランチャー v{}・最新の版を確かめています", own())
+    ));
+    answer_installed(&fake, vcx, Installed::Version(server_version()));
     click(vcx, "button-check-update");
-    assert_eq!(fake.lookups.borrow().len(), 1, "once at a time");
-    answer_latest(&fake, vcx, Ok(own()));
-    assert!(shows(vcx, &format!("v{}・最新です", own())));
+    assert_eq!(fake.lookups.borrow().len(), 2, "once at a time");
+    answer_latest(&fake, vcx, Program::Launcher, Ok(Latest::Release(own())));
+    answer_latest(
+        &fake,
+        vcx,
+        Program::Server,
+        Ok(Latest::Release(server_version())),
+    );
+    assert!(shows(
+        vcx,
+        &format!("ランチャー v{}・サーバー v0.1.3・最新です", own())
+    ));
     click(vcx, "button-update");
     assert!(fake.update_jobs.borrow().is_empty(), "nothing newer");
 
     click(vcx, "button-check-update");
-    answer_latest(&fake, vcx, Err("GitHub につながりません".to_owned()));
+    assert_eq!(
+        fake.versions_asked.borrow().len(),
+        1,
+        "the server is asked again"
+    );
+    answer_installed(&fake, vcx, Installed::Version(server_version()));
+    let offline = || Err("GitHub につながりません".to_owned());
+    answer_latest(&fake, vcx, Program::Launcher, offline());
+    answer_latest(&fake, vcx, Program::Server, offline());
     assert!(shows(
         vcx,
         &format!(
-            "v{}・最新の版を確かめられません（GitHub につながりません）",
+            "ランチャー v{}・サーバー v0.1.3・最新の版を確かめられません（GitHub につながりません）",
             own()
         )
     ));
@@ -2475,41 +2578,54 @@ fn the_latest_release_is_looked_up_as_the_window_opens_and_on_asking(cx: &mut Te
 }
 
 #[gpui::test]
-fn a_newer_release_takes_the_place_of_the_launcher_and_the_server_and_starts_them_anew(
-    cx: &mut TestAppContext,
-) {
-    use crate::update::{
-        release::{Os, asset},
-        swap::Running,
-        updater::Event as Update,
-    };
+fn newer_releases_are_fetched_each_from_its_own_repository(cx: &mut TestAppContext) {
+    use crate::update::updater::Event as Update;
 
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    installed(&places.default_folder, whole());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    click(vcx, "button-start-all");
-    answer_latest(&fake, vcx, Ok(next()));
+    looked_up(
+        &fake,
+        vcx,
+        Installed::Version(server_version()),
+        &next(),
+        &next_server(),
+    );
     assert!(shows(
         vcx,
-        &format!("新しい版 v{} があります（今は v{}）", next(), own())
+        &format!(
+            "ランチャー v{}（新しい版 v{}）・サーバー v0.1.3（新しい版 v0.2.0）",
+            own(),
+            next()
+        )
     ));
     click(vcx, "button-update");
-    let layout = layout_of(&places.default_folder);
     {
         let jobs = fake.update_jobs.borrow();
         assert_eq!(jobs.len(), 1);
-        let name = asset(Os::this()).unwrap().name;
+        let archives: Vec<_> = jobs[0]
+            .parts
+            .iter()
+            .map(|part| (part.program, part.archive.clone()))
+            .collect();
         assert_eq!(
-            jobs[0].archive,
-            format!(
-                "https://example.com/a/b/releases/download/v{}/{name}",
-                next()
-            )
+            archives,
+            [
+                (
+                    Program::Server,
+                    "https://example.com/miyabi-sunny-side/image-desk/releases/download/v0.2.0/image-desk-windows-x86_64.zip".to_owned()
+                ),
+                (
+                    Program::Launcher,
+                    format!(
+                        "https://example.com/miyabisun/image-desk-launcher/releases/download/v{}/image-desk-launcher-windows-x86_64.zip",
+                        next()
+                    )
+                ),
+            ]
         );
-        assert_eq!(jobs[0].sha256, format!("{}.sha256", jobs[0].archive));
-        assert_eq!(jobs[0].download, layout.update());
+        assert_eq!(jobs[0].download, layout_of(&places.default_folder).update());
         assert_eq!(jobs[0].staged, places.swap().staged);
         assert_eq!(
             places.swap().staged,
@@ -2519,22 +2635,50 @@ fn a_newer_release_takes_the_place_of_the_launcher_and_the_server_and_starts_the
     tell_update(
         &fake,
         vcx,
-        Update::Progress(crate::fetch::Progress::Fetched {
-            done: 12_300_000,
-            of: 40_000_000,
-        }),
+        Update::Progress(
+            Program::Launcher,
+            crate::fetch::Progress::Fetched {
+                done: 12_300_000,
+                of: 40_000_000,
+            },
+        ),
     );
     assert!(shows(
         vcx,
-        &format!("v{} を取得しています 12.3 / 40.0 MB", next())
+        &format!("ランチャー v{} を取得しています 12.3 / 40.0 MB", next())
     ));
     assert!(
         bounds(vcx, "button-stop-update").is_some(),
         "it can be stopped"
     );
-    tell_update(&fake, vcx, Update::Unpacking);
-    assert!(shows(vcx, &format!("v{} を照合しています", next())));
-    tell_update(&fake, vcx, Update::Ready);
+    tell_update(&fake, vcx, Update::Unpacking(Program::Launcher));
+    assert!(shows(
+        vcx,
+        &format!("ランチャー v{} を照合しています", next())
+    ));
+}
+
+#[gpui::test]
+fn newer_releases_take_the_place_of_the_launcher_and_the_server_and_start_them_anew(
+    cx: &mut TestAppContext,
+) {
+    use crate::update::swap::Running;
+
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-start-all");
+    looked_up(
+        &fake,
+        vcx,
+        Installed::Version(server_version()),
+        &next(),
+        &next_server(),
+    );
+    click(vcx, "button-update");
+    tell_update(&fake, vcx, crate::update::updater::Event::Ready);
     assert_eq!(
         (fake.stops(), fake.serve_stops.load(Ordering::Relaxed)),
         (1, 1),
@@ -2551,12 +2695,19 @@ fn a_newer_release_takes_the_place_of_the_launcher_and_the_server_and_starts_the
     tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
     let swaps = fake.swaps.borrow();
     assert_eq!(swaps.len(), 1);
-    assert_eq!(swaps[0].0, layout.update_record());
+    assert_eq!(
+        swaps[0].0,
+        layout_of(&places.default_folder).update_record()
+    );
     assert_eq!(
         swaps[0].1,
         Record {
             from: own().to_string(),
-            to: next().to_string(),
+            launcher: Some(next().to_string()),
+            server: Some(NewServer {
+                version: "0.2.0".to_owned(),
+                replaces: true,
+            }),
             running: Running {
                 comfyui: true,
                 server: true,
@@ -2577,6 +2728,100 @@ fn a_newer_release_takes_the_place_of_the_launcher_and_the_server_and_starts_the
 }
 
 #[gpui::test]
+fn a_server_not_installed_is_installed_with_the_update_and_the_launcher_alone_on_linux(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = Places {
+        os: Os::Linux,
+        ..places(dir.path())
+    };
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert_eq!(
+        fake.lookups
+            .borrow()
+            .iter()
+            .map(|(source, _)| source.clone())
+            .collect::<Vec<_>>(),
+        ["https://example.com/miyabi-sunny-side/image-desk"],
+        "the launcher's releases have no archive for Linux"
+    );
+    answer_installed(&fake, vcx, Installed::Absent);
+    answer_latest(
+        &fake,
+        vcx,
+        Program::Server,
+        Ok(Latest::Release(next_server())),
+    );
+    assert!(shows(
+        vcx,
+        &format!("ランチャー v{}・サーバー 未導入（最新は v0.2.0）", own())
+    ));
+    assert!(shows(vcx, "サーバーが未導入です。［更新］で導入します"));
+    click(vcx, "button-start-all");
+    assert!(
+        fake.starts.borrow().is_empty() && fake.serves.borrow().is_empty(),
+        "nothing starts without the server"
+    );
+    click(vcx, "button-update");
+    {
+        let jobs = fake.update_jobs.borrow();
+        let archives: Vec<_> = jobs[0]
+            .parts
+            .iter()
+            .map(|part| part.archive.as_str())
+            .collect();
+        assert_eq!(
+            archives,
+            [
+                "https://example.com/miyabi-sunny-side/image-desk/releases/download/v0.2.0/image-desk-linux-x86_64.tar.gz"
+            ]
+        );
+    }
+    tell_update(&fake, vcx, crate::update::updater::Event::Ready);
+    let swaps = fake.swaps.borrow();
+    assert_eq!(
+        (&swaps[0].1.launcher, &swaps[0].1.server),
+        (
+            &None,
+            &Some(NewServer {
+                version: "0.2.0".to_owned(),
+                replaces: false,
+            })
+        ),
+        "nothing to put aside"
+    );
+    assert_eq!(
+        *fake.relaunched.borrow(),
+        std::slice::from_ref(&places.launcher_program),
+        "the launcher starts again as after any update"
+    );
+}
+
+#[gpui::test]
+fn repositories_with_no_release_yet_are_told_without_a_failure(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    answer_installed(&fake, vcx, Installed::Absent);
+    answer_latest(&fake, vcx, Program::Launcher, Ok(Latest::Unpublished));
+    answer_latest(&fake, vcx, Program::Server, Ok(Latest::Unpublished));
+    assert!(shows(
+        vcx,
+        &format!(
+            "ランチャー v{}・サーバー 未導入（公開された版はまだありません）",
+            own()
+        )
+    ));
+    assert!(bounds(vcx, "update-line").is_none(), "no failure is told");
+    click(vcx, "button-update");
+    assert!(fake.update_jobs.borrow().is_empty(), "nothing to take");
+}
+
+#[gpui::test]
 fn an_update_whose_files_cannot_take_their_place_says_why_and_starts_again_what_ran(
     cx: &mut TestAppContext,
 ) {
@@ -2588,13 +2833,22 @@ fn an_update_whose_files_cannot_take_their_place_says_why_and_starts_again_what_
     });
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     click(vcx, "button-serve");
-    answer_latest(&fake, vcx, Ok(next()));
+    looked_up(
+        &fake,
+        vcx,
+        Installed::Version(server_version()),
+        &next(),
+        &server_version(),
+    );
     click(vcx, "button-update");
     tell_update(&fake, vcx, crate::update::updater::Event::Ready);
     tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
     assert_eq!(fake.swaps.borrow().len(), 1);
     assert!(fake.relaunched.borrow().is_empty());
-    assert!(shows(vcx, &format!("v{} に更新できませんでした", next())));
+    assert!(shows(
+        vcx,
+        &format!("ランチャー v{} に更新できませんでした", next())
+    ));
     assert!(shows(
         vcx,
         "image-desk.exe と image-desk.exe.old の両方があります"
@@ -2611,14 +2865,20 @@ fn a_fetch_of_an_update_can_be_stopped_and_one_that_failed_says_why(cx: &mut Tes
     let places = places(dir.path());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    answer_latest(&fake, vcx, Ok(next()));
+    looked_up(
+        &fake,
+        vcx,
+        Installed::Version(server_version()),
+        &own(),
+        &next_server(),
+    );
     click(vcx, "button-update");
     click(vcx, "button-stop-update");
     assert_eq!(fake.update_stops.load(Ordering::Relaxed), 1);
     tell_update(&fake, vcx, Update::Stopped);
     assert!(shows(
         vcx,
-        &format!("新しい版 v{} があります（今は v{}）", next(), own())
+        &format!("ランチャー v{}・サーバー v0.1.3（新しい版 v0.2.0）", own())
     ));
 
     click(vcx, "button-update");
@@ -2626,10 +2886,10 @@ fn a_fetch_of_an_update_can_be_stopped_and_one_that_failed_says_why(cx: &mut Tes
     tell_update(
         &fake,
         vcx,
-        Update::Failed("SHA-256 が一致しません".to_owned()),
+        Update::Failed("サーバーの版が合いません".to_owned()),
     );
-    assert!(shows(vcx, &format!("v{} に更新できませんでした", next())));
-    assert!(shows(vcx, "SHA-256 が一致しません"));
+    assert!(shows(vcx, "サーバー v0.2.0 に更新できませんでした"));
+    assert!(shows(vcx, "サーバーの版が合いません"));
     assert!(fake.swaps.borrow().is_empty());
 }
 
@@ -2639,7 +2899,13 @@ fn an_update_waits_while_comfyui_is_installed(cx: &mut TestAppContext) {
     let places = places(dir.path());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    answer_latest(&fake, vcx, Ok(next()));
+    looked_up(
+        &fake,
+        vcx,
+        Installed::Version(server_version()),
+        &next(),
+        &server_version(),
+    );
     click(vcx, "button-install");
     click(vcx, "button-update");
     assert!(fake.update_jobs.borrow().is_empty());
@@ -2660,10 +2926,11 @@ fn the_update_before_is_told_as_the_window_opens_and_what_ran_starts_again(
     installed(&places.default_folder, whole());
     let record = |running| Record {
         from: "0.1.0".to_owned(),
-        to: own().to_string(),
+        launcher: Some(own().to_string()),
+        server: None,
         running,
         places: places.swap(),
-        done: 4,
+        done: 2,
     };
     let fake = Rc::new(Fake::default());
     *fake.mended.borrow_mut() = Some(Mended::Finished(record(Running {
@@ -2678,7 +2945,7 @@ fn the_update_before_is_told_as_the_window_opens_and_what_ran_starts_again(
             places.swap()
         )]
     );
-    assert!(shows(vcx, &format!("v{} に更新しました", own())));
+    assert!(shows(vcx, &format!("ランチャー v{} に更新しました", own())));
     assert_eq!(
         (fake.starts.borrow().len(), fake.serves.borrow().len()),
         (1, 1),
@@ -2695,7 +2962,7 @@ fn the_update_before_is_told_as_the_window_opens_and_what_ran_starts_again(
     assert!(shows(
         vcx,
         &format!(
-            "v{} への更新は途中で止まったため、v0.1.0 に戻しました",
+            "ランチャー v{} への更新は途中で止まったため、元に戻しました",
             own()
         )
     ));

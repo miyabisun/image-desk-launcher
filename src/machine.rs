@@ -5,7 +5,7 @@
 
 use std::{
     panic::AssertUnwindSafe,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -24,10 +24,11 @@ use crate::{
     models::download::{self, Job},
     update::{
         self,
+        release::Latest,
         swap::{self, Mended, Record},
+        updater::Installed,
     },
 };
-use semver::Version;
 
 /// Why a piece of work did not get done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,9 +106,12 @@ pub trait Machine {
     /// Opens `url` in the system's browser.
     fn open_url(&self, url: &str, cx: &gpui::App);
 
-    /// Looks up the latest release published at `source`, handing `done` its version or why it
-    /// could not be looked up.
-    fn latest(&self, source: String, done: Box<dyn FnOnce(Result<Version, String>) + Send>);
+    /// Looks up the latest release of the repository at `source`, handing `done` what it is or
+    /// why it could not be looked up.
+    fn latest(&self, source: String, done: Box<dyn FnOnce(Result<Latest, String>) + Send>);
+
+    /// Asks the server at `program` its version, handing `done` what it tells.
+    fn installed(&self, program: PathBuf, done: Box<dyn FnOnce(Installed) + Send>);
 
     /// Fetches, checks and unpacks the update `job`, telling `tell` how it goes on.
     fn fetch_update(&self, job: update::fetch::Job, tell: update::Tell) -> Box<dyn Stop>;
@@ -197,7 +201,7 @@ impl Machine for Real {
     fn serve(&self, launch: Launch, tell: child::Tell) -> Result<Box<dyn Stop>, String> {
         if !launch.run.program.is_file() {
             return Err(format!(
-                "サーバーの実行ファイルがありません: {}",
+                "サーバーが未導入です（［更新］で導入できます）: {}",
                 launch.run.program.display()
             ));
         }
@@ -225,8 +229,12 @@ impl Machine for Real {
         cx.open_url(url);
     }
 
-    fn latest(&self, source: String, done: Box<dyn FnOnce(Result<Version, String>) + Send>) {
+    fn latest(&self, source: String, done: Box<dyn FnOnce(Result<Latest, String>) + Send>) {
         std::thread::spawn(move || done(update::fetch::latest(&source)));
+    }
+
+    fn installed(&self, program: PathBuf, done: Box<dyn FnOnce(Installed) + Send>) {
+        std::thread::spawn(move || done(update::fetch::installed(&program)));
     }
 
     fn fetch_update(&self, job: update::fetch::Job, tell: update::Tell) -> Box<dyn Stop> {
@@ -375,7 +383,10 @@ mod tests {
         };
         assert_eq!(
             why,
-            format!("サーバーの実行ファイルがありません: {}", program.display())
+            format!(
+                "サーバーが未導入です（［更新］で導入できます）: {}",
+                program.display()
+            )
         );
         assert!(!dir.path().join("logs").exists(), "nothing is begun");
     }

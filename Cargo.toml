@@ -17,8 +17,7 @@ gpui = { package = "gpui-pre", version = "=0.3.11" }
 # only run headless there.
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["wayland", "x11"] }
 # The crates the launcher shares with the image-desk server, all four from one commit of its
-# repository. The release builds the server it carries from the same commit
-# (.github/workflows/release.yml reads `rev` here), so raise the four together.
+# repository, raised together.
 image-desk-catalog = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "8a041ca8d45c7d9be4236c116279b22294d38dc6" }
 # The server's settings file, into which the launcher writes what it keeps for the server.
 image-desk-config = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "8a041ca8d45c7d9be4236c116279b22294d38dc6" }
@@ -30,7 +29,8 @@ async-channel = "2.5.0"
 # The archives of uv (a zip on Windows, a gzipped tar elsewhere), ComfyUI and its custom nodes.
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
-# The versions of the releases, compared to the launcher's own to know a newer one.
+# The versions of the releases, compared to those of the launcher and the server to know a
+# newer one.
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_norway = "0.9.42"

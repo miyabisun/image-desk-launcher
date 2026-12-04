@@ -1,8 +1,9 @@
-//! Looking up the latest release, and taking the archive of one: fetched and checked against
-//! the SHA-256 published beside it (going on from what came before, and asked again by itself
-//! while it is cut off), its server and launcher unpacked beside the running ones, and each
-//! asked its version, so that neither a broken archive nor a launcher of another version takes
-//! their place.
+//! Looking up the latest release of a repository, asking the server beside the launcher its
+//! version, and taking an update: the archive of each program it takes fetched and checked
+//! against the SHA-256 published beside it (going on from what came before, and asked again by
+//! itself while it is cut off), its executable unpacked beside the running ones and asked its
+//! version, so that neither a broken archive nor a program of another version than its release
+//! takes their place.
 
 use std::{
     path::{Path, PathBuf},
@@ -15,8 +16,8 @@ use image_desk_catalog::USER_AGENT;
 use semver::Version;
 
 use super::{
-    release::{Asset, published, tag_of},
-    updater::Event,
+    release::{Asset, Latest, Os, Program, files, latest_of, published},
+    updater::{Event, Installed, Taking},
 };
 use crate::{
     comfyui::{plan::Pick, unpack::unpack},
@@ -27,13 +28,13 @@ use crate::{
 /// How long a lookup of the latest release may take.
 const LOOKUP: Duration = Duration::from_secs(20);
 
-/// The version of the latest release published at `source`.
+/// The latest release of the repository at `source`, or that none is published yet.
 ///
 /// # Errors
 ///
-/// Why it could not be looked up, in a few words: no connection, a refusal (GitHub's count of
-/// requests among them), or nothing published.
-pub fn latest(source: &str) -> Result<Version, String> {
+/// Why it could not be looked up, in a few words: no connection, or a refusal (GitHub's count of
+/// requests among them) or an answer that is neither.
+pub fn latest(source: &str) -> Result<Latest, String> {
     let page = format!("{source}/releases/latest");
     let client = reqwest::blocking::Client::builder()
         .user_agent(USER_AGENT)
@@ -61,70 +62,149 @@ pub fn latest(source: &str) -> Result<Version, String> {
         .get(reqwest::header::LOCATION)
         .and_then(|location| location.to_str().ok())
         .unwrap_or_default();
-    tag_of(source, location).ok_or_else(|| {
-        tracing::info!("{page} sends to {location:?}: no release");
-        "公開された版がありません".to_owned()
-    })
+    let latest = latest_of(source, location).ok_or_else(|| {
+        tracing::warn!("{page} sends to {location:?}, neither a release nor the list of them");
+        "GitHub の答えが分かりません".to_owned()
+    })?;
+    if latest == Latest::Unpublished {
+        tracing::info!("{page} sends to {location:?}: no release is published yet");
+    }
+    Ok(latest)
 }
 
-/// An update to take: the archive of a release and where its SHA-256 lies, and where it is
-/// fetched to and unpacked.
+/// The server at `program`, beside the launcher, as it tells its version: absent when there is
+/// none.
+#[must_use]
+pub fn installed(program: &Path) -> Installed {
+    if !program.is_file() {
+        return Installed::Absent;
+    }
+    let said = match version_of(program) {
+        Ok(said) => said,
+        Err(why) => {
+            tracing::warn!("the server cannot be asked its version: {why}");
+            return Installed::Unknown(why);
+        }
+    };
+    version_said(&said, Program::Server.package()).map_or_else(
+        || {
+            tracing::warn!("{} tells no version: {said:?}", program.display());
+            Installed::Unknown(said)
+        },
+        Installed::Version,
+    )
+}
+
+/// What an update takes of a program: its release, the archive of it this system takes, and
+/// where the archive and its SHA-256 lie.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Job {
+pub struct Part {
+    pub program: Program,
     pub version: Version,
     pub asset: Asset,
     pub archive: String,
     pub sha256: String,
-    /// The folder the archive is fetched into.
+}
+
+/// The parts of the update `taking`, the server first, of the archives `os` takes from the
+/// repositories on `host`.
+#[must_use]
+pub fn parts(taking: &Taking, os: Os, host: &str) -> Vec<Part> {
+    [
+        (Program::Server, &taking.server),
+        (Program::Launcher, &taking.launcher),
+    ]
+    .into_iter()
+    .filter_map(|(program, version)| {
+        let version = version.clone()?;
+        let asset = program.asset(os)?;
+        let (archive, sha256) = files(&program.source(host), &version, &asset);
+        Some(Part {
+            program,
+            version,
+            asset,
+            archive,
+            sha256,
+        })
+    })
+    .collect()
+}
+
+/// An update to take: the parts it takes, and where their archives are fetched to and unpacked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub parts: Vec<Part>,
+    /// The folder the archives are fetched into.
     pub download: PathBuf,
-    /// The folder its server and launcher are unpacked into, beside the running ones.
+    /// The folder their executables are unpacked into, beside the running ones.
     pub staged: PathBuf,
 }
 
-/// Fetches the archive of `job`, checks it, and unpacks its server and its launcher of the
-/// version of the release, telling `tell` how it goes on; `wait` waits before a fetch cut off
-/// is asked again, and says whether it ran its course. The archive is let go once unpacked.
+/// Fetches the archive of each part of `job` in turn, checks it, and unpacks its executable of
+/// the version of its release, telling `tell` how it goes on; `wait` waits before a fetch cut
+/// off is asked again, and says whether it ran its course. Each archive is let go once unpacked,
+/// and what was unpacked when one of them is not taken.
 ///
 /// # Errors
 ///
-/// When it is stopped, or it fails: the archive or its SHA-256 cannot be fetched, does not check,
-/// lacks an executable, or holds a launcher of another version or a server that names none.
+/// When it is stopped, or it fails: an archive or its SHA-256 cannot be fetched, does not check,
+/// lacks its executable, or holds one of another version than its release.
 pub fn stage(
     job: &Job,
     stop: &AtomicBool,
     tell: &dyn Fn(Event),
     wait: &mut dyn FnMut(Duration) -> bool,
 ) -> Result<(), Halt> {
+    let _ = std::fs::remove_dir_all(&job.staged);
+    for part in &job.parts {
+        if let Err(halt) = take(part, job, stop, tell, wait) {
+            let _ = std::fs::remove_dir_all(&job.staged);
+            return Err(halt);
+        }
+    }
+    Ok(())
+}
+
+/// Fetches, checks and unpacks the archive of `part` of `job`.
+fn take(
+    part: &Part,
+    job: &Job,
+    stop: &AtomicBool,
+    tell: &dyn Fn(Event),
+    wait: &mut dyn FnMut(Duration) -> bool,
+) -> Result<(), Halt> {
     let failed = |short: String| Halt::Failed(short);
-    let text = crate::fetch::text(&job.sha256).map_err(|why| {
+    let text = crate::fetch::text(&part.sha256).map_err(|why| {
         tracing::warn!("{}", why.full);
         failed(format!(
             "照合の値（SHA-256）を取得できません: {}",
             why.short
         ))
     })?;
-    let sha256 = published(&text, job.asset.name).ok_or_else(|| {
-        tracing::warn!("{}: {text:?}", job.sha256);
-        failed(format!("{} に照合の値（SHA-256）がありません", job.sha256))
+    let sha256 = published(&text, part.asset.name).ok_or_else(|| {
+        tracing::warn!("{}: {text:?}", part.sha256);
+        failed(format!("{} に照合の値（SHA-256）がありません", part.sha256))
     })?;
-    let size = size_of(&job.archive)?;
+    let size = size_of(&part.archive)?;
     std::fs::create_dir_all(&job.download)
         .map_err(|error| failed(format!("{}: {error}", job.download.display())))?;
-    let archive = job.download.join(job.asset.name);
+    let archive = job.download.join(part.asset.name);
     let pin = Pin {
-        url: &job.archive,
+        url: &part.archive,
         sha256: &sha256,
         size,
     };
+    let program = part.program;
     Fetcher::new()
         .map_err(failed)?
         .fetch_again(
             &pin,
             &archive,
             stop,
-            &mut |progress| tell(Event::Progress(progress)),
+            &mut |progress| tell(Event::Progress(program, progress)),
             &mut |after, tries, why| {
                 tell(Event::Waiting {
+                    program,
                     after,
                     tries,
                     why: why.short.clone(),
@@ -139,12 +219,9 @@ pub fn stage(
                 failed(why.short)
             }
         })?;
-    tell(Event::Unpacking);
-    let unpacked = unpack_checked(job, &archive);
+    tell(Event::Unpacking(program));
+    let unpacked = unpack_checked(part, &archive, &job.staged);
     let _ = std::fs::remove_file(&archive);
-    if unpacked.is_err() {
-        let _ = std::fs::remove_dir_all(&job.staged);
-    }
     unpacked.map_err(failed)
 }
 
@@ -169,37 +246,26 @@ fn size_of(url: &str) -> Result<u64, Halt> {
         .ok_or_else(|| failed(&"no Content-Length"))
 }
 
-/// Unpacks the server and the launcher of the archive at `archive` beside the running ones,
-/// and asks each its version: the launcher is of the release's, and the server, built from the
-/// commit of image-desk the release takes, of a version of its own.
-fn unpack_checked(job: &Job, archive: &Path) -> Result<(), String> {
-    let _ = std::fs::remove_dir_all(&job.staged);
-    let asset = &job.asset;
-    let both = [(asset.server, "サーバー"), (asset.launcher, "ランチャー")];
-    // both are there before either is asked its version
-    for (name, what) in both {
-        unpack(archive, asset.kind, Pick::File(name), &job.staged).map_err(|why| {
-            tracing::warn!("{why}");
-            if why.ends_with(&format!("{name} がありません")) {
-                format!(
-                    "更新できる成果物がありません: {} に{what}が入っていません",
-                    asset.name
-                )
-            } else {
-                why
-            }
-        })?;
-    }
-    let server = version_of(&job.staged.join(asset.server))?;
-    if version_said(&server, "image-desk").is_none() {
-        return Err(format!("成果物のサーバーが版を答えません: {server:?}"));
-    }
-    let launcher = version_of(&job.staged.join(asset.launcher))?;
-    let want = format!("image-desk-launcher {}", job.version);
-    if launcher != want {
-        return Err(format!(
-            "成果物の版が合いません: {launcher:?}（{want} のはず）"
-        ));
+/// Unpacks the executable of `part` from the archive at `archive` into `staged`, beside the
+/// running ones, and asks it its version, which is to be its release's.
+fn unpack_checked(part: &Part, archive: &Path, staged: &Path) -> Result<(), String> {
+    let asset = &part.asset;
+    let what = part.program.name();
+    unpack(archive, asset.kind, Pick::File(asset.executable), staged).map_err(|why| {
+        tracing::warn!("{why}");
+        if why.ends_with(&format!("{} がありません", asset.executable)) {
+            format!(
+                "更新できる成果物がありません: {} に{what}が入っていません",
+                asset.name
+            )
+        } else {
+            why
+        }
+    })?;
+    let said = version_of(&staged.join(asset.executable))?;
+    let want = format!("{} {}", part.program.package(), part.version);
+    if said != want {
+        return Err(format!("{what}の版が合いません: {said:?}（{want} のはず）"));
     }
     Ok(())
 }
@@ -209,7 +275,7 @@ fn version_said(said: &str, package: &str) -> Option<Version> {
     Version::parse(said.strip_prefix(package)?.strip_prefix(' ')?).ok()
 }
 
-/// The version `program` says it is (`image-desk 0.3.0`), run with `--version`.
+/// What `program` says it is (`image-desk 0.3.0`), run with `--version`.
 fn version_of(program: &Path) -> Result<String, String> {
     let mut command = Command::new(program);
     command.arg("--version");
@@ -227,167 +293,373 @@ fn version_of(program: &Path) -> Result<String, String> {
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-    use crate::{
-        testing::{Route, Server, sha256, tar_gz},
-        update::release::{Os, asset, files},
-    };
+    use crate::comfyui::pins::Kind;
 
-    #[test]
-    fn the_latest_release_is_where_its_page_sends_to() {
-        let server = Server::routes(vec![(
-            "/a/b/releases/latest",
-            Route::Moved("/a/b/releases/tag/v0.3.0".to_owned()),
-        )]);
-        assert_eq!(latest(&server.url("/a/b")), Ok(Version::new(0, 3, 0)));
+    fn version(text: &str) -> Version {
+        Version::parse(text).unwrap()
     }
 
     #[test]
-    fn a_lookup_that_fails_says_why_in_a_few_words() {
-        let server = Server::routes(vec![
-            (
-                "/none/releases/latest",
-                Route::Moved("/none/releases".to_owned()),
-            ),
-            ("/busy/releases/latest", Route::Status(429)),
-        ]);
-        let why = latest(&server.url("/none")).unwrap_err();
-        assert_eq!(why, "公開された版がありません");
-        let why = latest(&server.url("/busy")).unwrap_err();
-        assert!(why.contains("429"), "{why}");
-        let why = latest("http://127.0.0.1:1/a/b").unwrap_err();
-        assert!(why.contains("つながりません"), "{why}");
-    }
-
-    /// An executable that says it is `name` of `version`.
-    fn says(name: &str, version: &str) -> Vec<u8> {
-        format!("#!/bin/sh\necho '{name} {version}'\n").into_bytes()
-    }
-
-    /// The release 0.3.0 of `archive`, published by a server with its SHA-256 `published`.
-    fn release(archive: &[u8], published: &str) -> (Server, Job, tempfile::TempDir) {
-        let asset = asset(Os::Linux).unwrap();
-        let version = Version::new(0, 3, 0);
-        let server = Server::start(Vec::new());
-        let (url, sha) = files(&server.url("/a/b"), &version, &asset);
-        let path = |url: &str| url.strip_prefix(&server.url("")).unwrap().to_owned();
-        server.route(&path(&url), Route::Body(archive.to_vec()));
-        server.route(
-            &path(&sha),
-            Route::Body(format!("{published}  {}\n", asset.name).into_bytes()),
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let job = Job {
-            version,
-            asset,
-            archive: url,
-            sha256: sha,
-            download: dir.path().join("data").join("update"),
-            staged: dir.path().join("bin").join("image-desk-update"),
+    fn the_parts_of_an_update_are_the_archives_of_what_it_takes_the_server_first() {
+        let both = Taking {
+            server: Some(version("0.2.0")),
+            launcher: Some(version("0.3.0")),
         };
-        (server, job, dir)
-    }
-
-    fn staged(job: &Job) -> (Result<(), Halt>, Vec<Event>) {
-        let events = Mutex::new(Vec::new());
-        let result = stage(
-            job,
-            &AtomicBool::new(false),
-            &|event| events.lock().unwrap().push(event),
-            &mut |_| true,
+        let taken: Vec<_> = parts(&both, Os::Windows, "https://github.com")
+            .into_iter()
+            .map(|part| {
+                (
+                    part.program,
+                    part.version.to_string(),
+                    part.archive,
+                    part.sha256,
+                )
+            })
+            .collect();
+        let server = "https://github.com/miyabi-sunny-side/image-desk/releases/download/v0.2.0/image-desk-windows-x86_64.zip";
+        let launcher = "https://github.com/miyabisun/image-desk-launcher/releases/download/v0.3.0/image-desk-launcher-windows-x86_64.zip";
+        assert_eq!(
+            taken,
+            [
+                (
+                    Program::Server,
+                    "0.2.0".to_owned(),
+                    server.to_owned(),
+                    format!("{server}.sha256")
+                ),
+                (
+                    Program::Launcher,
+                    "0.3.0".to_owned(),
+                    launcher.to_owned(),
+                    format!("{launcher}.sha256")
+                ),
+            ]
         );
-        (result, events.into_inner().unwrap())
-    }
-
-    #[test]
-    fn a_release_that_checks_is_unpacked_beside_the_running_files() {
-        let archive = tar_gz(&[
-            ("LICENSE", b"license", 0o644),
-            // the server of the commit of image-desk the release takes, of a version of its own
-            ("image-desk", &says("image-desk", "0.1.3"), 0o755),
-            (
-                "image-desk-launcher",
-                &says("image-desk-launcher", "0.3.0"),
-                0o755,
-            ),
-        ]);
-        let (_server, job, _dir) = release(&archive, &sha256(&archive));
-        let (result, events) = staged(&job);
-        assert_eq!(result, Ok(()));
-        assert!(events.contains(&Event::Unpacking), "{events:?}");
-        for name in ["image-desk", "image-desk-launcher"] {
-            assert!(job.staged.join(name).is_file(), "{name}");
-        }
-        assert!(
-            !job.staged.join("LICENSE").exists(),
-            "only what takes a place"
-        );
-        assert!(
-            !job.download.join(job.asset.name).exists(),
-            "the archive is let go"
-        );
-    }
-
-    #[test]
-    fn an_archive_that_does_not_check_is_not_unpacked() {
-        let archive = tar_gz(&[("image-desk", b"x", 0o755)]);
-        let (_server, job, _dir) = release(&archive, &sha256(b"another"));
-        let (result, _) = staged(&job);
-        let Err(Halt::Failed(why)) = result else {
-            panic!("{result:?}");
+        let server = Taking {
+            server: Some(version("0.2.0")),
+            launcher: None,
         };
-        assert!(why.contains("SHA-256"), "{why}");
-        assert!(!job.staged.exists());
+        let on_linux = parts(&server, Os::Linux, "http://127.0.0.1:5999");
+        assert_eq!(on_linux.len(), 1);
+        assert_eq!(
+            on_linux[0].archive,
+            "http://127.0.0.1:5999/miyabi-sunny-side/image-desk/releases/download/v0.2.0/image-desk-linux-x86_64.tar.gz"
+        );
+        assert_eq!(
+            parts(&both, Os::Linux, "https://github.com").len(),
+            1,
+            "no archive of the launcher for Linux"
+        );
     }
 
     #[test]
-    fn an_archive_without_the_launcher_or_of_another_version_is_not_taken() {
-        for (files, said) in [
-            (
-                vec![("image-desk", says("image-desk", "0.1.3"))],
-                "ランチャーが入っていません",
-            ),
-            (
-                vec![
-                    ("image-desk", says("image-desk", "0.1.3")),
-                    ("image-desk-launcher", says("image-desk-launcher", "0.2.9")),
-                ],
-                "image-desk-launcher 0.2.9",
-            ),
-            (
-                vec![
-                    ("image-desk", b"#!/bin/sh\necho 'something else'\n".to_vec()),
-                    ("image-desk-launcher", says("image-desk-launcher", "0.3.0")),
-                ],
-                "サーバーが版を答えません",
-            ),
+    fn a_version_is_read_from_what_its_package_says_alone() {
+        assert_eq!(
+            version_said("image-desk 0.1.3", "image-desk"),
+            Some(version("0.1.3"))
+        );
+        for none in [
+            "image-desk-launcher 0.1.3",
+            "image-desk",
+            "image-desk 0.1",
+            "image-desk  0.1.3",
+            "something else",
+            "",
         ] {
-            let entries: Vec<(&str, &[u8], u32)> = files
-                .iter()
-                .map(|(name, body)| (*name, body.as_slice(), 0o755))
-                .collect();
-            let archive = tar_gz(&entries);
-            let (_server, job, _dir) = release(&archive, &sha256(&archive));
-            let (result, _) = staged(&job);
+            assert_eq!(version_said(none, "image-desk"), None, "{none}");
+        }
+    }
+
+    #[cfg(unix)]
+    mod run {
+        use std::sync::Mutex;
+
+        use super::*;
+        use crate::testing::{Route, Server, sha256, tar_gz};
+
+        #[test]
+        fn the_latest_release_is_where_its_page_sends_to() {
+            let server = Server::routes(vec![
+                (
+                    "/a/b/releases/latest",
+                    Route::Moved("/a/b/releases/tag/v0.3.0".to_owned()),
+                ),
+                (
+                    "/none/releases/latest",
+                    Route::Moved("/none/releases".to_owned()),
+                ),
+            ]);
+            assert_eq!(
+                latest(&server.url("/a/b")),
+                Ok(Latest::Release(Version::new(0, 3, 0)))
+            );
+            assert_eq!(
+                latest(&server.url("/none")),
+                Ok(Latest::Unpublished),
+                "none published yet"
+            );
+        }
+
+        #[test]
+        fn a_lookup_that_fails_says_why_in_a_few_words() {
+            let server = Server::routes(vec![
+                ("/busy/releases/latest", Route::Status(429)),
+                ("/odd/releases/latest", Route::Moved("/login".to_owned())),
+            ]);
+            let why = latest(&server.url("/busy")).unwrap_err();
+            assert!(why.contains("429"), "{why}");
+            let why = latest(&server.url("/odd")).unwrap_err();
+            assert_eq!(why, "GitHub の答えが分かりません");
+            let why = latest("http://127.0.0.1:1/a/b").unwrap_err();
+            assert!(why.contains("つながりません"), "{why}");
+        }
+
+        /// An executable that says `said` to `--version`.
+        fn says(said: &str) -> Vec<u8> {
+            format!("#!/bin/sh\necho '{said}'\n").into_bytes()
+        }
+
+        fn executable(path: &Path, body: &[u8]) {
+            std::fs::write(path, body).unwrap();
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+            std::fs::set_permissions(path, permissions).unwrap();
+        }
+
+        #[test]
+        fn the_server_beside_the_launcher_tells_its_version_or_is_absent() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("image-desk");
+            assert_eq!(installed(&program), Installed::Absent);
+            executable(&program, &says("image-desk 0.1.3"));
+            assert_eq!(installed(&program), Installed::Version(version("0.1.3")));
+            executable(&program, &says("something else"));
+            assert_eq!(
+                installed(&program),
+                Installed::Unknown("something else".to_owned())
+            );
+            std::fs::remove_file(&program).unwrap();
+            std::fs::create_dir(&program).unwrap();
+            assert_eq!(installed(&program), Installed::Absent, "a folder is none");
+        }
+
+        /// The Linux archive of the launcher's releases, which publish none: for the tests alone.
+        const LAUNCHER: Asset = Asset {
+            name: "image-desk-launcher-linux-x86_64.tar.gz",
+            kind: Kind::TarGz,
+            executable: "image-desk-launcher",
+        };
+
+        /// `archive` published as the release `version` of `program` by `server`, with its
+        /// SHA-256 `hash`.
+        fn publish(
+            server: &Server,
+            program: Program,
+            version: &str,
+            archive: &[u8],
+            hash: &str,
+        ) -> Part {
+            let asset = match program {
+                Program::Server => program.asset(Os::Linux).unwrap(),
+                Program::Launcher => LAUNCHER,
+            };
+            let version = Version::parse(version).unwrap();
+            let (url, sha) = files(&program.source(&server.url("")), &version, &asset);
+            let path = |url: &str| url.strip_prefix(&server.url("")).unwrap().to_owned();
+            server.route(&path(&url), Route::Body(archive.to_vec()));
+            server.route(
+                &path(&sha),
+                Route::Body(format!("{hash}  {}\n", asset.name).into_bytes()),
+            );
+            Part {
+                program,
+                version,
+                asset,
+                archive: url,
+                sha256: sha,
+            }
+        }
+
+        fn job(parts: Vec<Part>, dir: &Path) -> Job {
+            Job {
+                parts,
+                download: dir.join("data").join("update"),
+                staged: dir.join("bin").join("image-desk-update"),
+            }
+        }
+
+        fn staged(job: &Job) -> (Result<(), Halt>, Vec<Event>) {
+            let events = Mutex::new(Vec::new());
+            let result = stage(
+                job,
+                &AtomicBool::new(false),
+                &|event| events.lock().unwrap().push(event),
+                &mut |_| true,
+            );
+            (result, events.into_inner().unwrap())
+        }
+
+        fn failure(job: &Job) -> String {
+            let (result, _) = staged(job);
             let Err(Halt::Failed(why)) = result else {
                 panic!("{result:?}");
             };
-            assert!(why.contains(said), "{why}");
+            assert!(!job.staged.exists(), "nothing is left unpacked");
+            why
         }
-    }
 
-    #[test]
-    fn a_sha256_file_that_names_nothing_is_refused() {
-        let archive = tar_gz(&[("image-desk", b"x", 0o755)]);
-        let (_server, job, _dir) = release(&archive, "<!DOCTYPE html>");
-        let (result, _) = staged(&job);
-        let Err(Halt::Failed(why)) = result else {
-            panic!("{result:?}");
-        };
-        assert!(why.contains("SHA-256"), "{why}");
+        /// The archive of `program` holding its license and an executable that says `said`.
+        fn archive(program: Program, said: &str) -> Vec<u8> {
+            let name = match program {
+                Program::Server => "image-desk",
+                Program::Launcher => "image-desk-launcher",
+            };
+            tar_gz(&[("LICENSE", b"license", 0o644), (name, &says(said), 0o755)])
+        }
+
+        #[test]
+        fn the_releases_of_both_that_check_are_unpacked_beside_the_running_files() {
+            let server = Server::start(Vec::new());
+            let new_server = archive(Program::Server, "image-desk 0.2.0");
+            let new_launcher = archive(Program::Launcher, "image-desk-launcher 0.3.0");
+            let parts = vec![
+                publish(
+                    &server,
+                    Program::Server,
+                    "0.2.0",
+                    &new_server,
+                    &sha256(&new_server),
+                ),
+                publish(
+                    &server,
+                    Program::Launcher,
+                    "0.3.0",
+                    &new_launcher,
+                    &sha256(&new_launcher),
+                ),
+            ];
+            let dir = tempfile::tempdir().unwrap();
+            let job = job(parts, dir.path());
+            std::fs::create_dir_all(&job.staged).unwrap();
+            std::fs::write(job.staged.join("left"), "of an update before").unwrap();
+            let (result, events) = staged(&job);
+            assert_eq!(result, Ok(()));
+            let unpacked: Vec<_> = events
+                .iter()
+                .filter(|event| matches!(event, Event::Unpacking(_)))
+                .collect();
+            assert_eq!(
+                unpacked,
+                [
+                    &Event::Unpacking(Program::Server),
+                    &Event::Unpacking(Program::Launcher)
+                ]
+            );
+            for name in ["image-desk", "image-desk-launcher"] {
+                assert!(job.staged.join(name).is_file(), "{name}");
+            }
+            for left in ["LICENSE", "left"] {
+                assert!(
+                    !job.staged.join(left).exists(),
+                    "only what takes a place: {left}"
+                );
+            }
+            for part in &job.parts {
+                assert!(
+                    !job.download.join(part.asset.name).exists(),
+                    "the archive is let go"
+                );
+            }
+        }
+
+        #[test]
+        fn an_archive_that_does_not_check_is_not_unpacked() {
+            let server = Server::start(Vec::new());
+            let body = archive(Program::Server, "image-desk 0.2.0");
+            let part = publish(
+                &server,
+                Program::Server,
+                "0.2.0",
+                &body,
+                &sha256(b"another"),
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let why = failure(&job(vec![part], dir.path()));
+            assert!(why.contains("SHA-256"), "{why}");
+        }
+
+        #[test]
+        fn a_program_of_another_version_than_its_release_is_not_taken() {
+            for (program, said, told) in [
+                (
+                    Program::Server,
+                    "image-desk 0.1.9",
+                    "サーバーの版が合いません: \"image-desk 0.1.9\"（image-desk 0.2.0 のはず）",
+                ),
+                (
+                    Program::Server,
+                    "image-desk 0.2.0-dev",
+                    "サーバーの版が合いません",
+                ),
+                (
+                    Program::Server,
+                    "image-desk-launcher 0.2.0",
+                    "サーバーの版が合いません",
+                ),
+                (
+                    Program::Server,
+                    "something else",
+                    "サーバーの版が合いません",
+                ),
+                (
+                    Program::Launcher,
+                    "image-desk-launcher 0.1.9",
+                    "ランチャーの版が合いません: \"image-desk-launcher 0.1.9\"（image-desk-launcher 0.2.0 のはず）",
+                ),
+            ] {
+                let server = Server::start(Vec::new());
+                let body = archive(program, said);
+                let part = publish(&server, program, "0.2.0", &body, &sha256(&body));
+                let dir = tempfile::tempdir().unwrap();
+                let why = failure(&job(vec![part], dir.path()));
+                assert!(why.contains(told), "{said}: {why}");
+            }
+        }
+
+        #[test]
+        fn an_archive_without_its_program_is_not_taken() {
+            let server = Server::start(Vec::new());
+            let body = tar_gz(&[("LICENSE", b"license", 0o644)]);
+            let part = publish(&server, Program::Server, "0.2.0", &body, &sha256(&body));
+            let dir = tempfile::tempdir().unwrap();
+            let why = failure(&job(vec![part], dir.path()));
+            assert!(why.contains("サーバーが入っていません"), "{why}");
+        }
+
+        #[test]
+        fn a_launcher_that_fails_takes_the_server_unpacked_before_it_away() {
+            let server = Server::start(Vec::new());
+            let good = archive(Program::Server, "image-desk 0.2.0");
+            let bad = archive(Program::Launcher, "image-desk-launcher 0.2.9");
+            let parts = vec![
+                publish(&server, Program::Server, "0.2.0", &good, &sha256(&good)),
+                publish(&server, Program::Launcher, "0.3.0", &bad, &sha256(&bad)),
+            ];
+            let dir = tempfile::tempdir().unwrap();
+            let why = failure(&job(parts, dir.path()));
+            assert!(why.contains("ランチャーの版が合いません"), "{why}");
+        }
+
+        #[test]
+        fn a_sha256_file_that_names_nothing_is_refused() {
+            let server = Server::start(Vec::new());
+            let body = archive(Program::Server, "image-desk 0.2.0");
+            let part = publish(&server, Program::Server, "0.2.0", &body, "<!DOCTYPE html>");
+            let dir = tempfile::tempdir().unwrap();
+            let why = failure(&job(vec![part], dir.path()));
+            assert!(why.contains("SHA-256"), "{why}");
+        }
     }
 }

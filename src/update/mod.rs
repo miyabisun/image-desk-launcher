@@ -1,7 +1,8 @@
-//! Updating the launcher and the server together from the launcher's releases: which release
-//! is the latest and what of it this system takes (`release`), and how the files take the place
-//! of the running ones, step by step with a record kept so that an update cut off is put back or
-//! finished at the next start (`swap`).
+//! Installing and updating the server and updating the launcher, each from the releases of its
+//! own repository: which release of each is the latest and what of it this system takes
+//! (`release`), the archives fetched and checked (`fetch`), where the update stands
+//! (`updater`), and how the files take the place of the running ones, step by step with a record
+//! kept so that an update cut off is put back or finished at the next start (`swap`).
 
 pub mod fetch;
 pub mod release;

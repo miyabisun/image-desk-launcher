@@ -3,8 +3,9 @@
 A window for Windows that sets up and runs [image-desk](https://github.com/miyabi-sunny-side/image-desk),
 a small web server for drawing still pictures in quick rounds with
 [ComfyUI](https://github.com/comfyanonymous/ComfyUI). It installs ComfyUI with everything it
-runs in, fetches the models of image-desk's catalog, starts and stops ComfyUI and the server,
-opens the page in the browser, and updates itself and the server together.
+runs in, fetches the models of image-desk's catalog, installs the server, starts and stops
+ComfyUI and the server, opens the page in the browser, and updates the server and itself, each
+from the releases of its own repository.
 
 The launcher is drawn with [GPUI](https://www.gpui.rs/) in pure Rust and needs no WebView. It
 needs neither Git nor Python nor a compiler on the machine: it fetches what it installs from
@@ -19,8 +20,11 @@ Download `image-desk-launcher-windows-x86_64.zip` and its `.sha256` file from th
 | File | What it is |
 | --- | --- |
 | `image-desk-launcher.exe` | The launcher |
-| `image-desk.exe` | The image-desk server, of the commit of image-desk the launcher is built with |
-| `LICENSE` | The license of both |
+| `LICENSE` | Its license |
+
+The launcher installs the server from
+[image-desk's releases](https://github.com/miyabi-sunny-side/image-desk/releases) as it is first
+started (see [First start](#first-start)).
 
 In PowerShell, compare the printed hash with the one in the `.sha256` file, then unpack the
 archive.
@@ -38,11 +42,14 @@ NVIDIA GPU and a driver for CUDA 13.0, and takes about 7 GB besides the models.
 `image-desk-launcher.exe` opens a window, with no console window beside it, and needs no
 settings. The first time, with nothing installed yet:
 
-1. Open `image-desk-launcher.exe` from the unpacked folder, leaving `image-desk.exe` beside it.
-2. Press **導入** under **ComfyUI**. While it installs (some minutes on a fast line), press
+1. Open `image-desk-launcher.exe` from the unpacked folder.
+2. Press **更新** at the top. It installs the server of image-desk's latest release beside the
+   launcher, which then starts again. Do this first: an update waits while ComfyUI is installed
+   or a model is fetched.
+3. Press **導入** under **ComfyUI**. While it installs (some minutes on a fast line), press
    **取得** on a model under **モデル**; Anima Turbo v1.2 (5.67 GB) is one of the smallest.
-3. When both are done, press **まとめて起動** at the top. ComfyUI answers after some seconds.
-4. When both lamps say 稼働中, press **ブラウザで開く** and draw a gacha on the page.
+4. When both are done, press **まとめて起動** at the top. ComfyUI answers after some seconds.
+5. When both lamps say 稼働中, press **ブラウザで開く** and draw a gacha on the page.
 
 Until the page can be opened, the line under the lamps says what to do next.
 
@@ -53,12 +60,12 @@ for the server, each with its state in words: 稼働中 (it answers, in green), 
 (started, not answering yet), 応答なし (started, and it does not answer now), 異常終了 (it ended
 on its own) or 停止中. The launcher asks both every two seconds, so a ComfyUI or a server started
 by another hand on the same ports is lit as well. **まとめて起動** starts ComfyUI and the server,
-those of them not started yet. It cannot be pressed while ComfyUI is not installed or is 要更新;
-when no model can be drawn with yet, it starts them all the same. **ブラウザで開く** opens the
-page in the browser of the system once both answer. Until then, a line under them says what
-stands in the way or comes next: to install ComfyUI and fetch a model (a model can be fetched
-while ComfyUI installs), to update ComfyUI, to press **まとめて起動**, or that both have to be
-稼働中.
+those of them not started yet. It cannot be pressed while the server or ComfyUI is not installed
+or ComfyUI is 要更新; when no model can be drawn with yet, it starts them all the same.
+**ブラウザで開く** opens the page in the browser of the system once both answer. Until then, a
+line under them says what stands in the way or comes next: to install the server with **更新**,
+to install ComfyUI and fetch a model (a model can be fetched while ComfyUI installs), to update
+ComfyUI, to press **まとめて起動**, or that both have to be 稼働中.
 
 A box of lines follows the new ones while it is scrolled to its end, also as the window is
 resized; scrolled up to read, it stays where it is. The wheel over a box scrolls the box, and the
@@ -117,12 +124,13 @@ history) stay. It cannot be pressed while ComfyUI runs.
 
 ## The server
 
-**サーバー** starts the server (`image-desk.exe` beside the launcher) and shows where it stands
-as ComfyUI's group does: 停止中, 起動しています, 稼働中 (it answers), 停止しています or 異常終了,
-with why: a port taken by another program is named, with **設定** to choose another, and
-otherwise the exit code with the last error the server wrote. A server executable that is not
-there is told with the path it was looked for at. The server listens on this machine alone
-(`HOST=127.0.0.1`), so that Windows asks nothing of its firewall, on port 5020, with the
+**サーバー** starts the server (`image-desk.exe` beside the launcher, which **更新** installs; see
+[Updates](#updates)) and shows where it stands as ComfyUI's group does: 停止中, 起動しています,
+稼働中 (it answers), 停止しています or 異常終了, with why: a port taken by another program is
+named, with **設定** to choose another, and otherwise the exit code with the last error the
+server wrote. A server not installed yet is told with the path it was looked for at. The server
+listens on this machine alone (`HOST=127.0.0.1`), so that Windows asks nothing of its firewall,
+on port 5020, with the
 [restricted categories](https://github.com/miyabi-sunny-side/image-desk#restricted-categories)
 on, unless **設定** says otherwise. It is given neither `--config` nor `--state`: it reads the
 settings file the launcher writes into and keeps the pictures in its own state directory, so
@@ -152,7 +160,7 @@ pictures after them, their headings marked （加工）, and then their tools un
 **道具（2 倍化・背景の切り抜き）**, each named with what it does; a tool is fetched, stopped and
 removed as a model is. The catalog built in is image-desk's
 ([`catalog.yaml`](https://github.com/miyabi-sunny-side/image-desk/blob/main/catalog.yaml)) of the
-commit the launcher is built with, the same as the server it comes with; its form is told in
+commit the launcher is built with; its form is told in
 [image-desk's README](https://github.com/miyabi-sunny-side/image-desk#models).
 
 Each model shows 未導入 (not there), 取得中 (being fetched, with the file, how much of it has
@@ -200,43 +208,52 @@ or **やめる**. Its copy goes with it.
 
 ## Updates
 
-Under the lamps, the top says the launcher's version and whether a newer release of the launcher
-is published, looked up as the window opens and with **更新を確認**. The latest release is told by
-where the repository's `/releases/latest` page sends to, not by GitHub's API, whose 60 requests
-an hour without a token are counted for every machine behind one address. A lookup that fails
-(no connection, a refusal) is told quietly beside the version, with why, and stands in the way
-of nothing.
+The launcher and the server are published apart, each with versions of its own: the launcher in
+the [releases of this repository](https://github.com/miyabisun/image-desk-launcher/releases), the
+server in [image-desk's](https://github.com/miyabi-sunny-side/image-desk/releases). Under the
+lamps, the top says the launcher's version and the version of the server beside it, which the
+launcher asks it (`image-desk.exe --version`), or that no server is installed, and which of them
+has a newer release. It asks and looks them up as the window opens and with **更新を確認**. The
+latest release of each is told by where its repository's `/releases/latest` page sends to, not by
+GitHub's API, whose 60 requests an hour without a token are counted for every machine behind one
+address. A repository with no release yet is no failure: there is nothing to take from it. A
+lookup that fails (no connection, a refusal) is told quietly beside the versions, with why, and
+stands in the way of nothing.
 
-**更新** takes the newer release, the launcher and the server together (the catalog and the pins
-of ComfyUI built into them come with it):
+**更新** takes what is newer, the server, the launcher or both, and installs the server of the
+latest release when none is beside the launcher (a new launcher brings the catalog and the pins of
+ComfyUI built into it):
 
-1. The archive (`image-desk-launcher-windows-x86_64.zip`) is fetched into `update/` of the
-   install folder, going on from what came before and asked again by itself when it is cut off,
-   as a model's file is, and checked against the SHA-256 published beside it (`.sha256`).
-   **中止** stops it.
-2. Its server and launcher are unpacked into `image-desk-update\` beside the running ones, and
-   each is asked its version. An archive that does not check, lacks one of them, holds a
-   launcher of another version than the release, or a server that does not tell its version,
-   takes no place, and the top says why.
+1. The archive of each is fetched into `update/` of the install folder, going on from what came
+   before and asked again by itself when it is cut off, as a model's file is, and checked against
+   the SHA-256 published beside it (`.sha256`): `image-desk-windows-x86_64.zip` of image-desk's
+   release, and `image-desk-launcher-windows-x86_64.zip` of the launcher's. **中止** stops it.
+2. Its executable is unpacked into `image-desk-update\` beside the running ones and asked its
+   version, which has to be the version of its release: `image-desk <version>` for the server,
+   `image-desk-launcher <version>` for the launcher. An archive that does not check, lacks its
+   executable or holds one of another version takes no place, and the top says why.
 3. ComfyUI and the server are stopped, if they run.
-4. The server is put aside as `image-desk.exe.old` and the new one put in its place, then the
-   launcher likewise (a running executable cannot be written over on Windows, but can be
-   renamed).
-5. The new launcher starts and this one ends. It removes what was put aside, starts again what
-   ran before, and says that it was updated.
+4. The server is put aside as `image-desk.exe.old`, when one is there, and the new one put in its
+   place, then the launcher likewise (a running executable cannot be written over on Windows, but
+   can be renamed), of those the update takes.
+5. The launcher starts again and this one ends. It removes what was put aside, starts again what
+   ran before, and says what was updated.
 
 Each step of 4 is written to `update/record.yaml` once done. When an update is cut off (a
-failure, the launcher ended, the power gone), the next start mends it: the new launcher finishes
-the steps left, and the old one takes back those done, so the launcher and the server start in
-one release, the old or the new. An update cannot be begun while ComfyUI is installed or removed
-or a model is fetched.
+failure, the launcher ended, the power gone), the next start mends it: the launcher the update
+leaves finishes the steps left, and the one before it takes back those done, so the launcher and
+the server start as they were or as the update leaves them. An update cannot be begun while
+ComfyUI is installed or removed or a model is fetched.
 
-The releases publish the Windows archive alone. A launcher built for Linux, to try the desk out,
-looks for `image-desk-launcher-linux-x86_64.tar.gz` (the server `image-desk` and the launcher
-`image-desk-launcher`) and finds none in the releases. To try an update made on this machine,
-`IMAGE_DESK_UPDATE_FROM` names another place to look for releases, laid out as the repository's
-pages are, to a launcher built with debug assertions (`cargo build` without `--release`); a
-release build looks in the repository whatever it names, and logs that it did.
+A launcher built for Linux, to try the desk out, installs and updates the server from image-desk's
+Linux archive (`image-desk-linux-x86_64.tar.gz`, the server `image-desk`). The launcher's releases
+have the Windows archive alone, so on Linux the launcher looks up and takes the server's releases
+alone. To try an update made on this machine, `IMAGE_DESK_UPDATE_FROM` names a place to look for
+both repositories in place of `https://github.com`, laid out as GitHub's pages are
+(`<place>/miyabisun/image-desk-launcher/releases/…` and
+`<place>/miyabi-sunny-side/image-desk/releases/…`), to a launcher built with debug assertions
+(`cargo build` without `--release`); a release build looks on GitHub whatever it names, and logs
+that it did.
 
 ## Settings
 
@@ -355,8 +372,9 @@ The executable is `target/release/image-desk-launcher.exe` on Windows. Cargo fet
 it shares with the server from [image-desk](https://github.com/miyabi-sunny-side/image-desk) at
 the commit `Cargo.toml` names (see [The image-desk it is built with](#the-image-desk-it-is-built-with)).
 The launcher starts the server it finds beside itself (`image-desk.exe`, or `image-desk` on
-Linux): to start one from a build, put there a server built from the same commit, as
-[image-desk's README](https://github.com/miyabi-sunny-side/image-desk#build-from-source) tells.
+Linux), which **更新** installs there from image-desk's latest release, beside a build as well. A
+server built as [image-desk's README](https://github.com/miyabi-sunny-side/image-desk#build-from-source)
+tells can be put there instead.
 
 It also builds and runs on Linux, where it needs the development files of libxcb, libxkbcommon
 and libxkbcommon-x11 to build, and an X11 or Wayland session to run.
@@ -396,8 +414,8 @@ The launcher takes four crates from [image-desk](https://github.com/miyabi-sunny
 all at one commit (`rev` in `Cargo.toml`): `image-desk-catalog` (the catalog of the models built
 in, and the reading of catalogs), `image-desk-config` (the server's settings file),
 `image-desk-paths` (where the server and the launcher keep their files) and `image-desk-nodes`
-(the files of image-desk's node of the cutout). The release builds the server of the same commit
-and puts it beside the launcher, so the two always agree.
+(the files of image-desk's node of the cutout). The server itself comes from image-desk's releases,
+with versions of its own (see [Updates](#updates)).
 
 To take a newer image-desk, set `rev` of the four crates to a commit pushed to image-desk's
 `main`, write it into `Cargo.lock`, run the checks, and commit:
@@ -406,17 +424,16 @@ To take a newer image-desk, set `rev` of the four crates to a commit pushed to i
 cargo update image-desk-catalog image-desk-config image-desk-nodes image-desk-paths
 ```
 
-The next release carries the server of that commit.
+The next release of the launcher builds in the catalog and the node of that commit.
 
 ## Releases
 
 Pushing a tag `vX.Y.Z` that matches `version` in `Cargo.toml` runs
-[`.github/workflows/release.yml`](.github/workflows/release.yml). On Windows it builds the page
-and the server of the image-desk commit `Cargo.toml` names, and the launcher; checks that
-`image-desk-launcher.exe --version` reports the tag's version and `image-desk.exe --version` the
-version of that commit of image-desk; and publishes `image-desk-launcher-windows-x86_64.zip`
-(`LICENSE`, `image-desk-launcher.exe` and `image-desk.exe`) with its `.sha256` file on a GitHub
-Release. Run by hand (`workflow_dispatch`), it builds the archive as a workflow artifact only.
+[`.github/workflows/release.yml`](.github/workflows/release.yml). On Windows it builds the
+launcher, checks that `image-desk-launcher.exe --version` reports the tag's version, and
+publishes `image-desk-launcher-windows-x86_64.zip` (`LICENSE` and `image-desk-launcher.exe`) with
+its `.sha256` file on a GitHub Release. Run by hand (`workflow_dispatch`), it builds the archive as
+a workflow artifact only. The server is released from image-desk's repository.
 
 ## Repository layout
 
@@ -431,7 +448,7 @@ Release. Run by hand (`workflow_dispatch`), it builds the archive as a workflow 
 │   ├── models/         # The models of the catalogs: what to fetch, the queue, the download, removal
 │   ├── server/         # The start of the server, its options and settings, and the lamps
 │   ├── ui/             # The window: its groups, parts, theme and tests
-│   ├── update/         # The releases, the fetch of an update and the swap of the executables
+│   ├── update/         # The releases of both, the fetch of an update, the swap of the executables
 │   └── *.rs            # Settings, logging, fetches with retries, folders and free space
 ├── Cargo.toml          # The package, and the commit of image-desk it takes its crates from
 └── DESIGN.md           # The design rules of the window

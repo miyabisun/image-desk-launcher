@@ -116,8 +116,11 @@ pub struct Places {
     pub server_state: PathBuf,
     /// The launcher's own executable, which an update takes the place of.
     pub launcher_program: PathBuf,
-    /// Where releases are looked for (`update::release::source`).
-    pub update_source: String,
+    /// Where the repositories of the launcher and the server are looked for
+    /// (`update::release::host`).
+    pub update_host: String,
+    /// The system whose archives of the releases an update takes.
+    pub os: crate::update::release::Os,
 }
 
 impl Places {
@@ -149,7 +152,7 @@ impl Places {
 
         let system = System::this();
         let var = |key: &str| std::env::var_os(key);
-        // the server comes in the same folder as the launcher
+        // the server is installed in the same folder as the launcher
         let exe = std::env::current_exe().unwrap_or_default();
         let beside = exe.parent().map(Path::to_path_buf).unwrap_or_default();
         Self {
@@ -159,7 +162,8 @@ impl Places {
             server_program: server_program(&beside, system),
             server_state: state(system, var).expect("the environment names a state folder"),
             launcher_program: exe,
-            update_source: crate::update::release::source(var),
+            update_host: crate::update::release::host(var),
+            os: crate::update::release::Os::this(),
         }
     }
 }
@@ -297,6 +301,7 @@ impl Launcher {
         });
         let (form, mut subscriptions) = settings::Form::new(&settings, theme, cx);
         subscriptions.extend([quit, submitted, changed]);
+        let updater = crate::update::updater::Updater::new(update::own_version(), places.os);
         let mut launcher = Self {
             places,
             settings,
@@ -337,7 +342,7 @@ impl Launcher {
             serve_feed: widgets::Feed::new(LOG_LINES),
             serve_generation: 0,
             answers: server::Answers::default(),
-            updater: crate::update::updater::Updater::new(update::own_version()),
+            updater,
             updating: None,
             update_generation: 0,
             before_update: crate::update::swap::Running::default(),

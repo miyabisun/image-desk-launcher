@@ -98,7 +98,7 @@ pub fn lamp(life: Life, answers: bool) -> Lamp {
 /// Whether a program can be started by the button that starts both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ready {
-    /// Not installed (ComfyUI).
+    /// Not installed.
     Absent,
     /// Installed with other versions than the launcher's (ComfyUI).
     Outdated,
@@ -133,6 +133,9 @@ pub fn board(comfyui: Ready, server: Ready, any_model: bool, both_answer: bool) 
         && started(server)
         && (comfyui == Ready::Startable || server == Ready::Startable);
     let hint = match comfyui {
+        // the server is installed first: an update waits while ComfyUI is installed or a model
+        // fetched
+        _ if server == Ready::Absent => Some("サーバーが未導入です。［更新］で導入します"),
         // a model is fetched while ComfyUI is installed, so a new user is told of both at once
         Ready::Absent if !any_model => Some("下で ComfyUI を導入し、モデルを 1 つ取得します"),
         Ready::Absent => Some("ComfyUI が未導入です。下で導入できます"),
@@ -317,6 +320,25 @@ mod tests {
             "the server is stopping"
         );
         assert_eq!(board(Ready::Busy, Ready::Startable, true, false).hint, None);
+    }
+
+    #[test]
+    fn a_server_not_installed_comes_first_and_holds_the_start() {
+        for comfyui in [
+            Ready::Absent,
+            Ready::Installing,
+            Ready::Startable,
+            Ready::Going,
+        ] {
+            for any_model in [false, true] {
+                let board = board(comfyui, Ready::Absent, any_model, false);
+                assert!(!board.can_start_all, "{comfyui:?}");
+                assert!(
+                    says(board, &["サーバー", "未導入", "［更新］"]),
+                    "{comfyui:?}: {board:?}"
+                );
+            }
+        }
     }
 
     #[test]
