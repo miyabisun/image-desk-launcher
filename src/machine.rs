@@ -13,11 +13,11 @@ use std::{
 };
 
 use crate::{
+    child::{self, Launch, run},
     comfyui::{
         install,
         phase::Event,
-        plan::{Launch, Layout, Plan},
-        run,
+        plan::{Layout, Plan},
     },
     disk,
     fetch::{self, Why},
@@ -85,6 +85,20 @@ pub trait Machine {
 
     /// Reads the catalog at the web address `url`, handing `done` its text or why not.
     fn read(&self, url: String, done: Box<dyn FnOnce(Result<String, Why>) + Send>);
+
+    /// Starts the server as `launch` says, telling `tell` what it writes out, when it answers
+    /// and when it ends.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be started.
+    fn serve(&self, launch: Launch, tell: child::Tell) -> Result<Box<dyn Stop>, String>;
+
+    /// Asks `url` whether it answers, handing `done` whether it did, soon.
+    fn probe(&self, url: String, done: Box<dyn FnOnce(bool) + Send>);
+
+    /// Opens `url` in the system's browser.
+    fn open_url(&self, url: &str, cx: &gpui::App);
 }
 
 /// The machine that does it: fetching, unpacking and running uv and ComfyUI.
@@ -112,7 +126,7 @@ impl Machine for Real {
     }
 
     fn start(&self, launch: Launch, tell: Tell) -> Result<Box<dyn Stop>, String> {
-        let running = run::start(&launch, move |event| tell(event))?;
+        let running = run::start(&launch, move |event| tell(Event::from(event)))?;
         Ok(Box::new(running))
     }
 
@@ -145,6 +159,37 @@ impl Machine for Real {
 
     fn free(&self, path: &Path) -> Result<u64, String> {
         disk::free(path)
+    }
+
+    fn serve(&self, launch: Launch, tell: child::Tell) -> Result<Box<dyn Stop>, String> {
+        if !launch.run.program.is_file() {
+            return Err(format!(
+                "サーバーの実行ファイルがありません: {}",
+                launch.run.program.display()
+            ));
+        }
+        let running = run::start(&launch, move |event| tell(event))?;
+        Ok(Box::new(running))
+    }
+
+    fn probe(&self, url: String, done: Box<dyn FnOnce(bool) + Send>) {
+        std::thread::spawn(move || {
+            let answers = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .timeout(std::time::Duration::from_secs(2))
+                .build()
+                .is_ok_and(|client| {
+                    client
+                        .get(&url)
+                        .send()
+                        .is_ok_and(|response| response.status().is_success())
+                });
+            done(answers);
+        });
+    }
+
+    fn open_url(&self, url: &str, cx: &gpui::App) {
+        cx.open_url(url);
     }
 
     fn read(&self, url: String, done: Box<dyn FnOnce(Result<String, Why>) + Send>) {
@@ -196,5 +241,32 @@ impl Stop for run::Running {
 
     fn kill(&self) {
         Self::kill(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn a_server_that_is_not_there_is_told_with_where_it_was_looked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("image-desk");
+        let launch = crate::server::launch::launch(
+            &program,
+            dir.path(),
+            &dir.path().join("logs"),
+            &crate::settings::Settings::default(),
+        );
+        let Err(why) = Real.serve(launch, Arc::new(|_| {})) else {
+            panic!("started");
+        };
+        assert_eq!(
+            why,
+            format!("サーバーの実行ファイルがありません: {}", program.display())
+        );
+        assert!(!dir.path().join("logs").exists(), "nothing is begun");
     }
 }

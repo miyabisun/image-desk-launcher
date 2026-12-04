@@ -17,6 +17,7 @@ use image_desk_catalog::{Role, folders};
 use image_desk_paths::System;
 
 use super::pins::{Archive, PINS, Pins, Uv, sha256};
+pub use crate::child::{Launch, Run};
 
 /// The folders and files of the desk in the install folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -494,29 +495,6 @@ impl Plan {
     }
 }
 
-/// A program to run: what, with what, where, with which variables added to the environment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Run {
-    pub program: PathBuf,
-    pub args: Vec<OsString>,
-    pub dir: PathBuf,
-    pub env: Vec<(OsString, OsString)>,
-}
-
-/// ComfyUI as the launcher starts it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launch {
-    pub run: Run,
-    /// Where it answers.
-    pub url: String,
-    /// What it writes out is kept here.
-    pub log: PathBuf,
-    /// The folders made before it starts.
-    pub folders: Vec<PathBuf>,
-    /// The files written before it starts.
-    pub files: Vec<(PathBuf, String)>,
-}
-
 /// ComfyUI of `layout`, answering on this machine alone at `port`, with its models and its data
 /// apart from it.
 #[must_use]
@@ -568,6 +546,7 @@ pub fn launch(layout: &Layout, port: u16) -> Launch {
                 .to_vec(),
         },
         url: format!("http://127.0.0.1:{port}"),
+        probe: format!("http://127.0.0.1:{port}/system_stats"),
         log: layout.logs().join("comfyui.log"),
         folders,
         files: vec![(layout.model_paths(), model_paths(layout))],
@@ -671,6 +650,39 @@ mod tests {
         for (index, stage) in plan.stages.iter().enumerate() {
             for before in stage.after {
                 assert!(at(&plan, before) < index, "{} after {before}", stage.id);
+            }
+        }
+    }
+
+    /// On Windows the server's state directory is by default the launcher's install folder and
+    /// the folder of its log too: none of their names may be another's, nor begin it (as
+    /// `image-desk.sqlite3-wal` begins with `image-desk.sqlite3`).
+    #[test]
+    fn the_install_folder_shares_no_name_with_the_server_s_state() {
+        let layout = windows();
+        let mut ours: Vec<String> = layout
+            .program()
+            .into_iter()
+            .chain(layout.kept())
+            .map(|(_, path)| {
+                let inside = path.strip_prefix(layout.root()).expect("inside");
+                inside.iter().next().unwrap().to_string_lossy().into_owned()
+            })
+            .collect();
+        let log = image_desk_paths::launcher_log(System::Windows, |key| {
+            (key == "LOCALAPPDATA").then(|| r"C:\Users\you\AppData\Local".into())
+        })
+        .unwrap();
+        let log = log.file_name().unwrap().to_string_lossy().into_owned();
+        ours.push(log.replace(".log", ".old.log"));
+        ours.push(log);
+        assert!(ours.len() > 10, "{ours:?}");
+        for server in image_desk_paths::in_state::ALL {
+            for name in &ours {
+                assert!(
+                    !name.starts_with(server) && !server.starts_with(name.as_str()),
+                    "{name} and the server's {server}"
+                );
             }
         }
     }

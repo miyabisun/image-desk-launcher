@@ -2,6 +2,7 @@
 //! the catalogs, and will install the server. It keeps where the desk is installed, the catalogs
 //! added and how the window looks.
 
+pub mod child;
 pub mod comfyui;
 pub mod disk;
 pub mod fetch;

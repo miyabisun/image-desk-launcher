@@ -1,6 +1,7 @@
 //! What the user chose in the launcher, kept for the next start in its settings file
 //! (`image_desk_paths::launcher`): the theme, the folder the desk is installed into, the port
-//! ComfyUI answers on and the catalogs added to the built-in one. The launcher alone writes the file; a file that is missing means the
+//! ComfyUI answers on, the catalogs added to the built-in one, and how the server is started
+//! (its port, the restricted categories, video-desk). The launcher alone writes the file; a file that is missing means the
 //! defaults.
 
 use std::path::{Path, PathBuf};
@@ -44,6 +45,42 @@ pub struct Settings {
     /// file, as the server's settings name them (`image_desk_catalog::Source`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub catalogs: Vec<String>,
+    /// The port the server the launcher starts answers on, on this machine alone.
+    #[serde(skip_serializing_if = "is_default_server_port")]
+    pub server_port: u16,
+    /// Whether the server offers the restricted category dictionary.
+    #[serde(skip_serializing_if = "is_true")]
+    pub restricted_categories: bool,
+    /// Whether the server hands finished pictures on to video-desk.
+    #[serde(skip_serializing_if = "is_false")]
+    pub video_desk: bool,
+}
+
+/// The port the server answers on unless another is set: its own default.
+pub const SERVER_PORT: u16 = 5020;
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+fn is_default_server_port(port: &u16) -> bool {
+    *port == SERVER_PORT
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+fn is_true(on: &bool) -> bool {
+    *on
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+fn is_false(on: &bool) -> bool {
+    !*on
 }
 
 impl Default for Settings {
@@ -53,6 +90,9 @@ impl Default for Settings {
             install_folder: None,
             comfyui_port: COMFYUI_PORT,
             catalogs: Vec::new(),
+            server_port: SERVER_PORT,
+            restricted_categories: true,
+            video_desk: false,
         }
     }
 }
@@ -86,6 +126,9 @@ impl Settings {
         }
         if settings.comfyui_port == 0 {
             return Err("comfyui_port: 0 is no port to answer on".to_owned());
+        }
+        if settings.server_port == 0 {
+            return Err("server_port: 0 is no port to answer on".to_owned());
         }
         Ok(settings)
     }
@@ -162,6 +205,7 @@ mod tests {
             install_folder: Some(folder),
             comfyui_port: 8190,
             catalogs: vec!["https://example.com/models.yaml".to_owned()],
+            ..Settings::default()
         };
         let text = serde_norway::to_string(&chosen).unwrap();
         assert_eq!(Settings::parse(&text), Ok(chosen), "{text}");
@@ -187,6 +231,31 @@ mod tests {
             !text.contains("comfyui_port"),
             "the default is not written: {text}"
         );
+    }
+
+    #[test]
+    fn the_server_is_started_on_its_port_with_the_restricted_categories_and_no_video_desk() {
+        let settings = Settings::default();
+        assert_eq!(settings.server_port, 5020);
+        assert!(settings.restricted_categories);
+        assert!(!settings.video_desk);
+        let text = serde_norway::to_string(&settings).unwrap();
+        for name in ["server_port", "restricted_categories", "video_desk"] {
+            assert!(!text.contains(name), "the default is not written: {text}");
+        }
+        let chosen =
+            Settings::parse("server_port: 5937\nrestricted_categories: false\nvideo_desk: true\n")
+                .unwrap();
+        assert_eq!(
+            (
+                chosen.server_port,
+                chosen.restricted_categories,
+                chosen.video_desk
+            ),
+            (5937, false, true)
+        );
+        let error = Settings::parse("server_port: 0\n").unwrap_err();
+        assert!(error.contains("server_port"), "{error}");
     }
 
     #[test]

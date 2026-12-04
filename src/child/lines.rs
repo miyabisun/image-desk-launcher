@@ -81,10 +81,19 @@ impl Tail {
 
     /// Adds a line, letting the oldest go when there are too many.
     pub fn push(&mut self, line: String) {
-        if self.lines.len() == self.most {
+        self.lines.push_back(line);
+        while self.lines.len() > self.most {
             self.lines.pop_front();
         }
+    }
+
+    /// Adds a line while the user reads the lines before it: none is let go, so that what
+    /// they read stays where it is, until there are four times as many as are kept.
+    pub fn hold(&mut self, line: String) {
         self.lines.push_back(line);
+        while self.lines.len() > self.most * 4 {
+            self.lines.pop_front();
+        }
     }
 
     pub fn clear(&mut self) {
@@ -162,5 +171,30 @@ mod tests {
         assert_eq!(tail.iter().collect::<Vec<_>>(), ["two", "three", "four"]);
         tail.clear();
         assert!(tail.is_empty());
+    }
+
+    #[test]
+    fn lines_looked_at_are_held_until_the_end_is_followed_again() {
+        let mut tail = Tail::new(3);
+        for line in ["one", "two", "three", "four"] {
+            tail.hold(line.to_owned());
+        }
+        assert_eq!(
+            tail.iter().collect::<Vec<_>>(),
+            ["one", "two", "three", "four"],
+            "none let go while the user reads them"
+        );
+        tail.push("five".to_owned());
+        assert_eq!(tail.iter().collect::<Vec<_>>(), ["three", "four", "five"]);
+
+        let mut tail = Tail::new(2);
+        for line in 0..20 {
+            tail.hold(line.to_string());
+        }
+        assert_eq!(
+            tail.iter().collect::<Vec<_>>(),
+            ["12", "13", "14", "15", "16", "17", "18", "19"],
+            "at most four times as many"
+        );
     }
 }

@@ -10,7 +10,7 @@ use std::{
     process::{ChildStderr, ChildStdout, Command, ExitStatus, Stdio},
 };
 
-use super::plan::Run;
+use super::Run;
 
 /// A program running, with the processes it started.
 pub struct Process {

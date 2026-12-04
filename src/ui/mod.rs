@@ -1,10 +1,13 @@
-//! The window: ComfyUI, installed, started and stopped with where it stands, how far its install
-//! is and what it writes out; the models of the catalogs, fetched and removed (`models`); where
-//! the desk is installed, with the folder changed through the system's folder picker or put back
-//! to the default; and the theme. Every choice is kept at once.
+//! The window: at its top, which stays in view, a lamp each for ComfyUI and the server, the
+//! button that starts both and the one that opens the desk in the browser (`server`); ComfyUI,
+//! installed, started and stopped with where it stands, how far its install is and what it
+//! writes out; the server, started and stopped likewise; the models of the catalogs, fetched and
+//! removed (`models`); where the desk is installed, with the folder changed through the system's
+//! folder picker or put back to the default; and the theme. Every choice is kept at once.
 
 mod models;
 mod scrollbar;
+mod server;
 mod text_input;
 mod theme;
 // The window's tests find what is drawn by its `debug_selector`, which GPUI records in debug
@@ -34,7 +37,6 @@ use image_desk_paths::System;
 use crate::{
     comfyui::{
         install,
-        lines::Tail,
         phase::{Comfy, Event, Phase, elapsed},
         plan::{Installed, Layout, launch, plan},
     },
@@ -79,6 +81,10 @@ pub struct Places {
     /// The settings file of the image-desk server, which the launcher writes what it keeps
     /// for the server into.
     pub server_settings: PathBuf,
+    /// The executable of the server the launcher starts.
+    pub server_program: PathBuf,
+    /// Where the server keeps the pictures and their history: its own state directory.
+    pub server_state: PathBuf,
 }
 
 impl Places {
@@ -90,14 +96,21 @@ impl Places {
     /// does (`APPDATA` and `LOCALAPPDATA`, or `HOME`).
     #[must_use]
     pub fn of_this_user() -> Self {
-        use image_desk_paths::{System, config, install, launcher};
+        use image_desk_paths::{System, config, install, launcher, server_program, state};
 
         let system = System::this();
         let var = |key: &str| std::env::var_os(key);
+        // the server comes in the same folder as the launcher
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
         Self {
             settings: launcher(system, var).expect("the environment names a settings folder"),
             default_folder: install(system, var).expect("the environment names a data folder"),
             server_settings: config(system, var).expect("the environment names a settings folder"),
+            server_program: server_program(&beside, system),
+            server_state: state(system, var).expect("the environment names a state folder"),
         }
     }
 }
@@ -124,9 +137,8 @@ pub struct Launcher {
     /// What an uninstall would remove and leave, while the user is asked whether to go on.
     confirming: Option<Uninstall>,
     /// The last lines the install or ComfyUI wrote out, and the file of all of them.
-    lines: Tail,
+    feed: widgets::Feed,
     log_file: Option<PathBuf>,
-    log_scroll: ScrollHandle,
     page_scroll: ScrollHandle,
     /// Where the pointer took hold of the page's thumb, and how far the page was scrolled then.
     dragging: Option<(Pixels, f32)>,
@@ -164,6 +176,15 @@ pub struct Launcher {
     catalog_field: Entity<text_input::TextInput>,
     catalog_trouble: Option<String>,
     picking_catalog: bool,
+    /// Where the server stands, what stops it, its log file and last lines, and which of its
+    /// starts is heeded.
+    serve: crate::server::phase::Serve,
+    serving: Option<Box<dyn Stop>>,
+    serve_log: Option<PathBuf>,
+    serve_feed: widgets::Feed,
+    serve_generation: u64,
+    /// Whether ComfyUI and the server answered the last time they were asked.
+    answers: server::Answers,
     focus: FocusHandle,
     _subscriptions: [Subscription; 3],
 }
@@ -185,10 +206,13 @@ impl Launcher {
         // The window takes the keyboard at once, for Tab to reach its parts.
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        // ComfyUI, the install and a fetch end with the launcher.
+        // ComfyUI, the server, the install and a fetch end with the launcher.
         let quit = cx.on_app_quit(|this, _| {
             if let Some(activity) = this.activity.take() {
                 activity.kill();
+            }
+            if let Some(serving) = this.serving.take() {
+                serving.kill();
             }
             if let Some(fetching) = this.fetching.take() {
                 fetching.kill();
@@ -219,9 +243,8 @@ impl Launcher {
             generation: 0,
             stage_began: None,
             ticking: false,
-            lines: Tail::new(LOG_LINES),
+            feed: widgets::Feed::new(LOG_LINES),
             log_file: None,
-            log_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             dragging: None,
             settings_trouble: settings_trouble.map(|error| {
@@ -244,11 +267,18 @@ impl Launcher {
             catalog_field,
             catalog_trouble: None,
             picking_catalog: false,
+            serve: crate::server::phase::Serve::default(),
+            serving: None,
+            serve_log: None,
+            serve_feed: widgets::Feed::new(LOG_LINES),
+            serve_generation: 0,
+            answers: server::Answers::default(),
             focus,
             _subscriptions: [quit, submitted, changed],
         };
         launcher.read_catalogs(cx);
         launcher.look_at_folder();
+        Self::watch_answers(cx);
         launcher
     }
 
@@ -262,7 +292,7 @@ impl Launcher {
     /// another.
     fn look_at_folder(&mut self) {
         self.comfy = Comfy::found(self.installed());
-        self.lines.clear();
+        self.feed.clear();
         self.log_file = install::last_log(&self.layout());
         self.confirming = None;
         self.removing = None;
@@ -285,6 +315,11 @@ impl Launcher {
         let layout = self.layout();
         let mut kept = layout.kept();
         kept.push(("ランチャーの設定", self.places.settings.clone()));
+        kept.push((
+            "サーバーのデータ（描いた画像と履歴）",
+            self.places.server_state.clone(),
+        ));
+        kept.push(("サーバーの設定", self.places.server_settings.clone()));
         self.confirming = Some(Uninstall {
             // what was never made, or was let go after the install, is not named
             removed: layout
@@ -359,7 +394,7 @@ impl Launcher {
     /// no more.
     fn listen(&mut self, cx: &mut Context<Self>) -> Tell {
         self.generation += 1;
-        self.lines.clear();
+        self.feed.clear();
         let generation = self.generation;
         let (send, events) = async_channel::unbounded::<Event>();
         cx.spawn(async move |this, cx| {
@@ -383,14 +418,7 @@ impl Launcher {
 
     fn heed(&mut self, event: Event) {
         match event {
-            Event::Log(line) => {
-                let max = self.log_scroll.max_offset().y;
-                let following = max <= px(0.) || -self.log_scroll.offset().y >= max - px(1.);
-                self.lines.push(line);
-                if following {
-                    self.log_scroll.scroll_to_bottom();
-                }
-            }
+            Event::Log(line) => self.feed.push(line),
             Event::InstallEnded(outcome) => {
                 tracing::info!("install ended: {outcome:?}");
                 let installed = self.installed();
@@ -408,12 +436,17 @@ impl Launcher {
                 tracing::info!("ComfyUI ended: {how}");
                 self.comfy.apply(&event);
                 self.activity = None;
+                self.answers.comfyui = false;
             }
             Event::Stage { .. } => {
                 self.stage_began = Some(Instant::now());
                 self.comfy.apply(&event);
             }
-            Event::Fetched { .. } | Event::Answered => self.comfy.apply(&event),
+            Event::Answered => {
+                self.comfy.apply(&event);
+                self.answers.comfyui = true;
+            }
+            Event::Fetched { .. } => self.comfy.apply(&event),
         }
     }
 
@@ -653,8 +686,8 @@ impl Launcher {
                     .clone()
                     .map(|message| trouble(theme, "comfyui", message)),
             )
-            .when(!self.lines.is_empty(), |group| {
-                group.child(log(theme, "comfyui", self.lines.iter(), &self.log_scroll))
+            .when(!self.feed.is_empty(), |group| {
+                group.child(log(theme, "comfyui", &self.feed))
             })
     }
 
@@ -834,32 +867,44 @@ impl Render for Launcher {
                     cx.notify();
                 }),
             )
+            .flex()
+            .flex_col()
+            // the top stays in view; the page under it scrolls, with its bar beside it
+            .child(self.top_bar(&theme, cx))
             .child(
                 div()
-                    .id("page")
-                    .track_scroll(&self.page_scroll)
-                    .size_full()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(SP_5)
-                    .p(SP_4)
-                    .children(
-                        self.settings_trouble
-                            .clone()
-                            .map(|message| trouble(&theme, "settings", message)),
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("page")
+                            .track_scroll(&self.page_scroll)
+                            .size_full()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(SP_5)
+                            .p(SP_4)
+                            .children(
+                                self.settings_trouble
+                                    .clone()
+                                    .map(|message| trouble(&theme, "settings", message)),
+                            )
+                            .children(
+                                self.server_trouble
+                                    .clone()
+                                    .map(|message| trouble(&theme, "server-settings", message)),
+                            )
+                            .child(self.comfyui_group(&theme, cx))
+                            .child(self.server_group(&theme, cx))
+                            .child(self.models_group(&theme, window, cx))
+                            .child(self.install_group(&theme, cx))
+                            .child(self.theme_group(&theme, cx)),
                     )
-                    .children(
-                        self.server_trouble
-                            .clone()
-                            .map(|message| trouble(&theme, "server-settings", message)),
-                    )
-                    .child(self.comfyui_group(&theme, cx))
-                    .child(self.models_group(&theme, window, cx))
-                    .child(self.install_group(&theme, cx))
-                    .child(self.theme_group(&theme, cx)),
+                    .children(self.page_bar(&theme, cx)),
             )
-            .children(self.page_bar(&theme, cx))
     }
 }
 

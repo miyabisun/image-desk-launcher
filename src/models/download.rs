@@ -7,7 +7,6 @@
 //! full, is written to the models' log; the window is told a failure in a few words.
 
 use std::{
-    fs::OpenOptions,
     io::Write as _,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
@@ -66,17 +65,7 @@ pub fn download(
     tell: &mut dyn FnMut(Event),
     pause: &mut dyn FnMut(Duration) -> bool,
 ) -> Outcome {
-    let mut log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&job.log)
-        .or_else(|_| {
-            if let Some(folder) = job.log.parent() {
-                std::fs::create_dir_all(folder)?;
-            }
-            OpenOptions::new().create(true).append(true).open(&job.log)
-        })
-        .ok();
+    let mut log = crate::logging::open(&job.log).ok();
     let mut note = |line: &str| {
         if let Some(log) = &mut log {
             let _ = writeln!(log, "{line}");

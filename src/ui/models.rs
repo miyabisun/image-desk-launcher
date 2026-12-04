@@ -26,7 +26,7 @@ use crate::{
         queue::{Asked, amount, role_name},
         shelf::{self, Held, Shelf, place},
     },
-    server,
+    server::settings as server,
 };
 
 /// What the window says the models are, while none is there.
@@ -195,18 +195,11 @@ impl Launcher {
     /// Writes `lines` into the log of the models.
     fn note_models(&self, lines: &[String]) {
         let log = self.models_log();
-        let written = log
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| {
-                let mut file = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&log)?;
-                lines.iter().try_for_each(|line| {
-                    std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())
-                })
-            });
+        let written = crate::logging::open(&log).and_then(|mut file| {
+            lines.iter().try_for_each(|line| {
+                std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())
+            })
+        });
         if let Err(error) = written {
             tracing::warn!("{}: {error}", log.display());
         }

@@ -1,9 +1,8 @@
-//! ComfyUI running: started from its environment, what it writes out kept in its log and told to
-//! the window, asked whether it answers until it does, and watched until it ends, on its own or
-//! when it is stopped.
+//! A program running (ComfyUI, the server): started from its environment, what it writes out kept
+//! in its log and told to the window, asked whether it answers until it does, and watched until
+//! it ends, on its own or when it is stopped, with the last error it wrote when it failed.
 
 use std::{
-    fs::OpenOptions,
     io::Write as _,
     sync::{
         Arc, Mutex, PoisonError,
@@ -13,26 +12,24 @@ use std::{
 };
 
 use super::{
-    lines,
-    phase::Event,
-    plan::Launch,
+    Event, Exit, Launch, lines,
     process::{Process, describe},
 };
 
-/// How long ComfyUI has to end once asked before it is ended at once.
+/// How long a program has to end once asked before it is ended at once.
 const GRACE: Duration = Duration::from_secs(10);
 /// How often it is looked at to see whether it has ended.
 const LOOK: Duration = Duration::from_millis(200);
 /// How often it is asked whether it answers, until it does.
 const ASK: Duration = Duration::from_millis(500);
 
-/// ComfyUI started.
+/// A program started.
 pub struct Running {
     process: Arc<Mutex<Process>>,
     id: u32,
 }
 
-/// Starts ComfyUI as `launch` says, telling `tell` each line it writes out, when it answers and
+/// Starts a program as `launch` says, telling `tell` each line it writes out, when it answers and
 /// when it ends.
 ///
 /// # Errors
@@ -42,15 +39,8 @@ pub fn start(
     launch: &Launch,
     tell: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<Running, String> {
-    let at = |error: std::io::Error| format!("{}: {error}", launch.log.display());
-    if let Some(folder) = launch.log.parent() {
-        std::fs::create_dir_all(folder).map_err(at)?;
-    }
-    let mut log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&launch.log)
-        .map_err(at)?;
+    let mut log = crate::logging::open(&launch.log)
+        .map_err(|error| format!("{}: {error}", launch.log.display()))?;
     let _ = writeln!(log, "== start {}", launch.url);
     prepare(launch)?;
     let (process, stdout, stderr) = Process::spawn(&launch.run)
@@ -59,6 +49,8 @@ pub fn start(
     let process = Arc::new(Mutex::new(process));
     let log = Arc::new(Mutex::new(log));
     let tell = Arc::new(tell);
+    // the last line it wrote as an error, which says why when it fails
+    let last_error = Arc::new(Mutex::new(None::<String>));
     let note = {
         let (log, tell) = (Arc::clone(&log), Arc::clone(&tell));
         move |line: String| {
@@ -66,31 +58,46 @@ pub fn start(
             tell(Event::Log(line));
         }
     };
-    for output in [
-        Box::new(stdout) as Box<dyn std::io::Read + Send>,
-        Box::new(stderr),
+    // each output tells when it has been read to its end
+    let (read, outputs_read) = std::sync::mpsc::channel();
+    for (output, errors) in [
+        (Box::new(stdout) as Box<dyn std::io::Read + Send>, false),
+        (Box::new(stderr), true),
     ] {
-        let note = note.clone();
-        std::thread::spawn(move || lines::read(output, note));
+        let (note, last_error, read) = (note.clone(), Arc::clone(&last_error), read.clone());
+        std::thread::spawn(move || {
+            lines::read(output, |line| {
+                if errors && !line.trim().is_empty() {
+                    *lock(&last_error) = Some(line.clone());
+                }
+                note(line);
+            });
+            let _ = read.send(());
+        });
     }
     let ended = Arc::new(AtomicBool::new(false));
     {
         let (process, ended, tell) = (Arc::clone(&process), Arc::clone(&ended), Arc::clone(&tell));
         std::thread::spawn(move || {
-            let how = loop {
+            let (how, code) = loop {
                 std::thread::sleep(LOOK);
                 match lock(&process).try_wait() {
                     Ok(None) => {}
-                    Ok(Some(status)) => break describe(status),
-                    Err(error) => break error.to_string(),
+                    Ok(Some(status)) => break (describe(status), status.code()),
+                    Err(error) => break (error.to_string(), None),
                 }
             };
+            // what it wrote last is read before it is told, unless a process it started
+            // holds its outputs open
+            for _ in 0..2 {
+                let _ = outputs_read.recv_timeout(Duration::from_millis(500));
+            }
             ended.store(true, Ordering::Relaxed);
             let _ = writeln!(lock(&log), "== ended: {how}");
-            tell(Event::Exited(how));
+            tell(Event::Exited(Exit::of(how, code, lock(&last_error).take())));
         });
     }
-    let url = format!("{}/system_stats", launch.url);
+    let url = launch.probe.clone();
     std::thread::spawn(move || {
         // long enough for an answer ComfyUI gives late while it is still starting
         let Ok(client) = reqwest::blocking::Client::builder()
@@ -115,7 +122,7 @@ pub fn start(
     Ok(Running { process, id })
 }
 
-/// Makes the folders and writes the files ComfyUI is started with.
+/// Makes the folders and writes the files the program is started with.
 fn prepare(launch: &Launch) -> Result<(), String> {
     for folder in &launch.folders {
         std::fs::create_dir_all(folder)
@@ -137,13 +144,13 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Running {
-    /// The id of ComfyUI's process.
+    /// The id of its process.
     #[must_use]
     pub fn id(&self) -> u32 {
         self.id
     }
 
-    /// Asks ComfyUI to end, and ends it at once if it has not after a while.
+    /// Asks it to end, and ends it at once if it has not after a while.
     pub fn stop(&self) {
         lock(&self.process).stop();
         let process = Arc::clone(&self.process);
@@ -154,7 +161,7 @@ impl Running {
         });
     }
 
-    /// Ends ComfyUI at once: as the launcher quits.
+    /// Ends it at once: as the launcher quits.
     pub fn kill(&self) {
         lock(&self.process).kill();
     }
@@ -166,7 +173,7 @@ mod tests {
     use std::{path::PathBuf, time::Instant};
 
     use super::*;
-    use crate::{comfyui::plan::Run, testing::Server};
+    use crate::{child::Run, testing::Server};
 
     struct Watch {
         events: Arc<Mutex<Vec<Event>>>,
@@ -204,8 +211,12 @@ mod tests {
         }
 
         fn exited(&self) -> String {
+            self.exit().how
+        }
+
+        fn exit(&self) -> Exit {
             match self.until("it ends", |event| matches!(event, Event::Exited(_))) {
-                Event::Exited(how) => how,
+                Event::Exited(exit) => exit,
                 _ => unreachable!(),
             }
         }
@@ -219,6 +230,7 @@ mod tests {
                 dir: dir.to_path_buf(),
                 env: Vec::new(),
             },
+            probe: format!("{url}/system_stats"),
             url,
             log: dir.join("logs").join("comfyui.log"),
             folders: Vec::new(),
@@ -261,12 +273,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let launch = shell(
             dir.path(),
-            "echo cannot load >&2; exit 3",
+            "echo cannot load >&2; sleep 0.2; echo done; exit 3",
             "http://127.0.0.1:1".to_owned(),
         );
         let (watch, tell) = Watch::new();
         let _running = start(&launch, tell).unwrap();
-        assert_eq!(watch.exited(), "終了コード 3");
+        assert_eq!(
+            watch.exit(),
+            Exit {
+                how: "終了コード 3".to_owned(),
+                last: Some("cannot load".to_owned())
+            },
+            "with the last error it wrote"
+        );
         watch.until("its error", |event| {
             *event == Event::Log("cannot load".to_owned())
         });

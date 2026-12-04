@@ -14,6 +14,7 @@ use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
 
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 use image_desk_launcher::{
+    child,
     comfyui::plan::{Launch, Layout, Plan},
     fetch::Why,
     machine::{Machine, Stop, Tell},
@@ -57,6 +58,16 @@ impl Machine for Idle {
             full: "not in a picture".to_owned(),
         }));
     }
+
+    fn serve(&self, _: Launch, _: child::Tell) -> Result<Box<dyn Stop>, String> {
+        Err("not in a picture".to_owned())
+    }
+
+    fn probe(&self, _: String, done: Box<dyn FnOnce(bool) + Send>) {
+        done(false);
+    }
+
+    fn open_url(&self, _: &str, _: &gpui::App) {}
 }
 
 struct Shot {
@@ -142,6 +153,8 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
         settings: std::env::temp_dir().join("image-desk-launcher-screenshot.yaml"),
         default_folder: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
         server_settings: server.path().join("config.yaml"),
+        server_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk.exe"),
+        server_state: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
     };
     for shot in &SHOTS {
         let settings = Settings {

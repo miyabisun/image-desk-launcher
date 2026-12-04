@@ -7,7 +7,7 @@
 //! the user's.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::Write as _,
     path::{Path, PathBuf},
     sync::{
@@ -18,14 +18,16 @@ use std::{
 };
 
 use super::{
-    lines,
     phase::Event,
     pins::Archive,
     plan::{Layout, Plan, Run, Work},
-    process::{Process, describe},
     unpack::unpack,
 };
 use crate::{
+    child::{
+        lines,
+        process::{Process, describe},
+    },
     fetch::{Fetcher, Progress, TRIES, checks},
     machine::{Halt, Outcome},
 };
@@ -233,15 +235,7 @@ fn written(files: &[(PathBuf, &str)]) -> Result<(), String> {
 }
 
 fn open_log(path: &Path) -> Result<File, String> {
-    let at = |error: std::io::Error| format!("{}: {error}", path.display());
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(at)?;
-    }
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(at)
+    crate::logging::open(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Runs `run` to its end, giving `line` every line it writes out. Setting `stop` ends it and
@@ -743,9 +737,14 @@ fi
                 .trim()
                 .parse()
                 .unwrap();
+            // a process killed with its parent lingers until the system reaps it, which may
+            // take a moment while the machine is busy
+            let ended = std::time::Instant::now();
             // SAFETY: signal 0 only asks whether the process is there.
-            let alive = unsafe { libc::kill(pid, 0) } == 0;
-            assert!(!alive, "{pid} is gone");
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                assert!(ended.elapsed() < Duration::from_secs(5), "{pid} is gone");
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         assert_eq!(desk.pending(), ["slow", "packages"]);
 

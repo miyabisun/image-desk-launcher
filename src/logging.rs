@@ -1,7 +1,9 @@
 //! The launcher's own log: what it did and every panic, kept in a file (`launcher.log` in the
 //! state directory of the desk), since the released launcher has no console to write to. On
 //! Windows a panic of the window is also shown in a message box, so that it does not end
-//! without a word.
+//! without a word. Every log the launcher writes (its own, and those of the install, ComfyUI,
+//! the server and the models) is opened alike (`open`): one grown past a mebibyte is kept once
+//! as `<name>.old.log` and begun anew.
 
 use std::{
     fs::OpenOptions,
@@ -28,13 +30,7 @@ pub fn of_this_user() -> PathBuf {
 ///
 /// When the log cannot be written; panics are still told on the standard error then.
 pub fn init(path: &Path) -> Result<(), String> {
-    let opened = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            rotate(path, LIMIT);
-            OpenOptions::new().create(true).append(true).open(path)
-        });
+    let opened = open(path);
     let hook = std::panic::take_hook();
     #[cfg(all(windows, not(debug_assertions)))]
     let log = path.to_path_buf();
@@ -55,6 +51,20 @@ pub fn init(path: &Path) -> Result<(), String> {
         .with_writer(Mutex::new(file))
         .try_init()
         .map_err(|error| error.to_string())
+}
+
+/// Opens the log at `path` to add to it, making its folder; one grown too long is kept once
+/// beside it and begun anew.
+///
+/// # Errors
+///
+/// When it cannot be opened or its folder made.
+pub fn open(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    rotate(path, LIMIT);
+    OpenOptions::new().create(true).append(true).open(path)
 }
 
 /// Keeps a log that has grown past `limit` once beside it, so that a new one begins.
@@ -121,6 +131,25 @@ mod tests {
         assert!(log.contains("log-probe-panic"), "{log}");
         assert!(log.contains("worker"), "the thread is named: {log}");
         assert!(log.contains("logging.rs"), "where: {log}");
+    }
+
+    #[test]
+    fn a_log_is_opened_to_be_added_to_in_its_folder_and_begun_anew_once_grown_too_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logs").join("server.log");
+        std::io::Write::write_all(&mut open(&path).unwrap(), b"first\n").unwrap();
+        std::io::Write::write_all(&mut open(&path).unwrap(), b"second\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n");
+
+        std::fs::write(&path, vec![b'x'; usize::try_from(LIMIT).unwrap() + 1]).unwrap();
+        std::io::Write::write_all(&mut open(&path).unwrap(), b"anew\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "anew\n");
+        assert_eq!(
+            std::fs::metadata(dir.path().join("logs").join("server.old.log"))
+                .unwrap()
+                .len(),
+            LIMIT + 1
+        );
     }
 
     #[test]

@@ -18,6 +18,7 @@ use image_desk_paths::System;
 
 use super::{Launcher, Places, bind_keys};
 use crate::{
+    child,
     comfyui::{
         phase::Event,
         plan::{Launch, Layout, Plan, plan},
@@ -51,6 +52,18 @@ struct Fake {
     free: Option<u64>,
     /// The catalogs asked of the web, each with what answers it.
     reads: RefCell<Vec<(String, Reply)>>,
+    /// The servers started, what tells the window of the last one, why a start fails if it
+    /// does, and the stops and kills of the server.
+    serves: RefCell<Vec<Launch>>,
+    serve_tell: RefCell<Option<child::Tell>>,
+    serve_refuse: Option<String>,
+    serve_stops: Arc<AtomicUsize>,
+    serve_kills: Arc<AtomicUsize>,
+    /// The addresses that answer when asked, and every address asked.
+    answering: RefCell<Vec<String>>,
+    probes: RefCell<Vec<String>>,
+    /// The addresses opened in the browser.
+    browsed: RefCell<Vec<String>>,
 }
 
 /// What answers a catalog asked of the web.
@@ -130,6 +143,28 @@ impl Machine for Fake {
     fn read(&self, url: String, done: Reply) {
         self.reads.borrow_mut().push((url, done));
     }
+
+    fn serve(&self, launch: Launch, tell: child::Tell) -> Result<Box<dyn Stop>, String> {
+        self.serves.borrow_mut().push(launch);
+        if let Some(why) = &self.serve_refuse {
+            return Err(why.clone());
+        }
+        *self.serve_tell.borrow_mut() = Some(tell);
+        Ok(Box::new(Counted {
+            stops: Arc::clone(&self.serve_stops),
+            kills: Arc::clone(&self.serve_kills),
+        }))
+    }
+
+    fn probe(&self, url: String, done: Box<dyn FnOnce(bool) + Send>) {
+        let answers = self.answering.borrow().contains(&url);
+        self.probes.borrow_mut().push(url);
+        done(answers);
+    }
+
+    fn open_url(&self, url: &str, _: &gpui::App) {
+        self.browsed.borrow_mut().push(url.to_owned());
+    }
 }
 
 /// A window tall enough for every group to be on the screen.
@@ -141,6 +176,8 @@ fn places(dir: &Path) -> Places {
         settings: dir.join("config").join("image-desk").join("launcher.yaml"),
         default_folder: dir.join("data").join("image-desk"),
         server_settings: dir.join("config").join("image-desk").join("config.yaml"),
+        server_program: dir.join("program").join("image-desk"),
+        server_state: dir.join("state").join("image-desk"),
     }
 }
 
@@ -741,6 +778,11 @@ fn an_uninstall_tells_what_goes_and_what_stays_before_it_removes(cx: &mut TestAp
         ("ComfyUI の利用者データ", layout.data()),
         ("ログ", layout.logs()),
         ("ランチャーの設定", places.settings.clone()),
+        (
+            "サーバーのデータ（描いた画像と履歴）",
+            places.server_state.clone(),
+        ),
+        ("サーバーの設定", places.server_settings.clone()),
     ] {
         assert!(shows(vcx, &format!("{name}: {}", path.display())), "{name}");
     }
@@ -817,8 +859,13 @@ fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
         below.bottom() > height,
         "below the window at first: {below:?}"
     );
+    let top_bar = bounds(vcx, "top-bar").expect("drawn");
+    assert_eq!(top_bar.top(), px(0.));
     let thumb = bounds(vcx, "page-thumb").expect("a thumb shows there is more");
-    assert!(thumb.top() <= px(1.) && thumb.right() <= px(640.));
+    assert!(
+        thumb.top() <= top_bar.bottom() + px(1.) && thumb.right() <= px(640.),
+        "the bar of the page begins under the top: {thumb:?}"
+    );
     // over the page, above the log
     let page = bounds(vcx, "group-comfyui").expect("drawn").origin + gpui::point(px(20.), px(10.));
     for _ in 0..20 {
@@ -830,9 +877,15 @@ fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
     }
     let reached = bounds(vcx, "choice-ダーク").expect("drawn");
     assert!(
-        reached.bottom() <= height && reached.top() >= px(0.),
+        reached.bottom() <= height && reached.top() >= top_bar.bottom(),
         "scrolled into the window: {reached:?}"
     );
+    assert_eq!(
+        bounds(vcx, "top-bar"),
+        Some(top_bar),
+        "the top stays where it was"
+    );
+    assert!(bounds(vcx, "button-open-desk").is_some_and(|at| at.bottom() <= top_bar.bottom()));
     let thumb = bounds(vcx, "page-thumb").expect("drawn");
     assert!(
         thumb.bottom() >= height - px(1.),
@@ -847,8 +900,8 @@ fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
     vcx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
     assert!(shows(vcx, "未導入") || shows(vcx, "導入中"));
     let top = bounds(vcx, "group-comfyui").expect("drawn");
-    assert!(top.top() >= px(0.), "back at the top: {top:?}");
-    assert!(bounds(vcx, "page-thumb").unwrap().top() <= px(1.));
+    assert!(top.top() >= top_bar.bottom(), "back at the top: {top:?}");
+    assert!(bounds(vcx, "page-thumb").unwrap().top() <= top_bar.bottom() + px(1.));
 
     // a window made tall enough has no thumb left, from the next frame on (which the test
     // platform delivers when asked)
@@ -879,7 +932,8 @@ fn what_is_said_of_comfyui_wraps_inside_the_narrowest_window(cx: &mut TestAppCon
     std::fs::write(layout.marks().join("comfyui"), "comfyui: ComfyUI v0.1.0\n").unwrap();
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    vcx.simulate_resize(size(px(360.), px(300.)));
+    // the narrowest, tall enough for the group to be under the top
+    vcx.simulate_resize(size(px(360.), px(640.)));
     for selector in ["comfyui-detail", "button-uninstall"] {
         let at = bounds(vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
         assert!(
@@ -1717,4 +1771,459 @@ fn a_catalog_of_the_web_whose_copy_could_not_be_kept_is_not_told(cx: &mut TestAp
         Vec::<String>::new(),
         "the server could not start with it without the web"
     );
+}
+
+/// What the server tells the window now.
+fn tell_server(fake: &Fake, vcx: &mut VisualTestContext, event: child::Event) {
+    let tell = fake
+        .serve_tell
+        .borrow()
+        .clone()
+        .expect("the server was started");
+    tell(event);
+    vcx.run_until_parked();
+}
+
+fn exit(how: &str, last: Option<&str>) -> child::Event {
+    child::Event::Exited(child::Exit {
+        how: how.to_owned(),
+        last: last.map(str::to_owned),
+    })
+}
+
+/// Makes `urls` the addresses that answer, and lets the window ask them again.
+fn answering(fake: &Fake, vcx: &mut VisualTestContext, urls: &[&str]) {
+    *fake.answering.borrow_mut() = urls.iter().map(|url| (*url).to_owned()).collect();
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    vcx.run_until_parked();
+}
+
+const COMFYUI_ASKED: &str = "http://127.0.0.1:8188/system_stats";
+const SERVER_ASKED: &str = "http://127.0.0.1:5020/healthz";
+
+/// Whether the server's group says it stands so, and says this of it.
+fn server_says(vcx: &mut VisualTestContext, state: &str, detail: Option<&str>) -> bool {
+    bounds(vcx, &format!("server-state:{state}")).is_some()
+        && detail.is_none_or(|detail| bounds(vcx, &format!("server-detail:{detail}")).is_some())
+}
+
+#[gpui::test]
+fn the_top_shows_both_lamps_and_what_stands_in_the_way(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(shows(vcx, "ComfyUI 停止中") && shows(vcx, "サーバー 停止中"));
+    assert!(shows(vcx, "ComfyUI が未導入です。下で導入できます"));
+    for button in ["button-start-all", "button-open-desk"] {
+        click(vcx, button);
+    }
+    assert!(fake.starts.borrow().is_empty() && fake.serves.borrow().is_empty());
+    assert!(fake.browsed.borrow().is_empty(), "nothing answers yet");
+    assert!(
+        fake.probes.borrow().contains(&COMFYUI_ASKED.to_owned())
+            && fake.probes.borrow().contains(&SERVER_ASKED.to_owned()),
+        "both are asked as the window opens: {:?}",
+        fake.probes.borrow()
+    );
+
+    // a ComfyUI and a server started by another hand are lit all the same
+    answering(&fake, vcx, &[COMFYUI_ASKED, SERVER_ASKED]);
+    assert!(shows(vcx, "ComfyUI 稼働中") && shows(vcx, "サーバー 稼働中"));
+}
+
+#[gpui::test]
+fn one_click_starts_comfyui_and_the_server_and_the_desk_opens_once_both_answer(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(
+        shows(vcx, "モデルがまだありません。下で取得すると描けます"),
+        "it starts all the same"
+    );
+    click(vcx, "button-start-all");
+    assert_eq!(fake.starts.borrow().len(), 1);
+    {
+        let serves = fake.serves.borrow();
+        assert_eq!(serves.len(), 1);
+        let layout = layout_of(&places.default_folder);
+        assert_eq!(serves[0].run.program, places.server_program);
+        assert_eq!(serves[0].run.dir, layout.root());
+        assert!(serves[0].run.args.is_empty(), "its own settings and state");
+        assert_eq!(serves[0].log, layout.logs().join("server.log"));
+        assert_eq!(serves[0].url, "http://127.0.0.1:5020");
+    }
+    assert!(shows(vcx, "ComfyUI 起動中") && shows(vcx, "サーバー 起動中"));
+    assert!(server_says(vcx, "起動中", Some("応答を待っています")));
+
+    tell(&fake, vcx, Event::Answered);
+    tell_server(&fake, vcx, child::Event::Answered);
+    assert!(
+        shows(vcx, "ComfyUI 稼働中") && shows(vcx, "サーバー 稼働中"),
+        "lit as they answer"
+    );
+    answering(&fake, vcx, &[COMFYUI_ASKED]);
+    assert!(shows(vcx, "ComfyUI 稼働中") && shows(vcx, "サーバー 応答なし"));
+    click(vcx, "button-open-desk");
+    assert!(fake.browsed.borrow().is_empty(), "not until both answer");
+    answering(&fake, vcx, &[SERVER_ASKED]);
+    assert!(shows(vcx, "ComfyUI 応答なし") && shows(vcx, "サーバー 稼働中"));
+    click(vcx, "button-open-desk");
+    assert!(
+        fake.browsed.borrow().is_empty(),
+        "nor while ComfyUI does not"
+    );
+
+    answering(&fake, vcx, &[COMFYUI_ASKED, SERVER_ASKED]);
+    assert!(shows(vcx, "サーバー 稼働中"));
+    assert!(server_says(
+        vcx,
+        "起動中",
+        Some("http://127.0.0.1:5020 で応答しています")
+    ));
+    click(vcx, "button-open-desk");
+    assert_eq!(*fake.browsed.borrow(), ["http://127.0.0.1:5020"]);
+    click(vcx, "button-start-all");
+    assert_eq!(
+        (fake.starts.borrow().len(), fake.serves.borrow().len()),
+        (1, 1),
+        "both are started already"
+    );
+}
+
+#[gpui::test]
+fn the_one_click_starts_what_is_not_started_yet(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-start");
+    click(vcx, "button-start-all");
+    assert_eq!(
+        (fake.starts.borrow().len(), fake.serves.borrow().len()),
+        (1, 1)
+    );
+}
+
+#[gpui::test]
+fn the_server_is_started_and_stopped_alone_and_writes_its_log(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    assert!(server_says(vcx, "停止中", None));
+    click(vcx, "button-stop-serving");
+    click(vcx, "button-serve");
+    assert_eq!(fake.serves.borrow().len(), 1, "without ComfyUI");
+    assert!(server_says(vcx, "起動中", Some("応答を待っています")));
+    // the machine begins its log as it starts it
+    let log = fake.serves.borrow()[0].log.clone();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "== start\n").unwrap();
+    tell_server(
+        &fake,
+        vcx,
+        child::Event::Log("listening on 127.0.0.1:5020".to_owned()),
+    );
+    assert!(shows(vcx, "listening on 127.0.0.1:5020"));
+    tell_server(&fake, vcx, child::Event::Answered);
+    assert!(server_says(
+        vcx,
+        "起動中",
+        Some("http://127.0.0.1:5020 で応答しています")
+    ));
+
+    click(vcx, "button-server-log");
+    assert_eq!(*fake.opened.borrow(), [log]);
+
+    click(vcx, "button-stop-serving");
+    assert_eq!(fake.serve_stops.load(Ordering::Relaxed), 1);
+    assert_eq!(fake.stops(), 0, "ComfyUI is not stopped");
+    assert!(server_says(vcx, "停止しています", None));
+    tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
+    assert!(server_says(vcx, "停止中", None));
+    assert!(shows(vcx, "サーバー 停止中"));
+}
+
+#[gpui::test]
+fn a_server_that_ends_on_its_own_says_why_and_a_port_taken_is_named(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    let earlier = fake.serve_tell.borrow().clone().unwrap();
+    tell_server(
+        &fake,
+        vcx,
+        exit(
+            "終了コード 1",
+            Some("image-desk: 127.0.0.1:5020: Address already in use (os error 98)"),
+        ),
+    );
+    assert!(server_says(
+        vcx,
+        "異常終了",
+        Some("ポート 5020 は別のプログラムが使っています（終了コード 1）")
+    ));
+    assert!(shows(vcx, "サーバー 異常終了"));
+
+    click(vcx, "button-serve");
+    assert_eq!(fake.serves.borrow().len(), 2);
+    assert!(server_says(vcx, "起動中", None));
+    tell_server(&fake, vcx, child::Event::Answered);
+    tell_server(&fake, vcx, exit("シグナル 9 で終了", None));
+    assert!(server_says(vcx, "異常終了", Some("シグナル 9 で終了")));
+
+    // what the run before tells late changes nothing
+    click(vcx, "button-serve");
+    earlier(exit("終了コード 1", None));
+    vcx.run_until_parked();
+    assert!(server_says(vcx, "起動中", None));
+}
+
+#[gpui::test]
+fn a_server_that_cannot_be_started_says_why(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake {
+        serve_refuse: Some("サーバーの実行ファイルがありません: /opt/desk/image-desk".to_owned()),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    assert!(server_says(vcx, "停止中", None));
+    assert!(shows(
+        vcx,
+        "起動できませんでした: サーバーの実行ファイルがありません: /opt/desk/image-desk"
+    ));
+    assert!(shows(vcx, "サーバー 停止中"));
+}
+
+#[gpui::test]
+fn the_server_answers_on_the_port_and_with_the_switches_kept_in_the_settings(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &places.settings,
+        "server_port: 5937\nrestricted_categories: false\nvideo_desk: true\n",
+    )
+    .unwrap();
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    let env: Vec<(String, String)> = fake.serves.borrow()[0]
+        .run
+        .env
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        env,
+        [
+            ("HOST", "127.0.0.1"),
+            ("PORT", "5937"),
+            ("IMAGE_DESK_RESTRICTED_CATEGORIES", "off"),
+            ("IMAGE_DESK_VIDEO_DESK", "on"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+    click(vcx, "button-start");
+    answering(
+        &fake,
+        vcx,
+        &[COMFYUI_ASKED, "http://127.0.0.1:5937/healthz"],
+    );
+    click(vcx, "button-open-desk");
+    assert_eq!(*fake.browsed.borrow(), ["http://127.0.0.1:5937"]);
+}
+
+#[gpui::test]
+fn the_server_ends_with_the_launcher(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    cx.update(gpui::App::shutdown);
+    assert_eq!(fake.serve_kills.load(Ordering::Relaxed), 1);
+}
+
+#[gpui::test]
+fn the_top_lies_inside_the_narrowest_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let (_, vcx) = open(cx, &places);
+    vcx.simulate_resize(size(px(360.), px(300.)));
+    let top = bounds(vcx, "top-bar").expect("drawn");
+    assert!(
+        top.top() == px(0.) && top.bottom() <= px(150.),
+        "the page keeps room under it: {top:?}"
+    );
+    for selector in [
+        "lamp-comfyui",
+        "lamp-server",
+        "button-start-all",
+        "button-open-desk",
+        "top-hint",
+    ] {
+        let at = bounds(vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+        assert!(
+            at.origin.x >= px(16.) && at.right() <= px(360. - 16.) && at.bottom() <= top.bottom(),
+            "{selector} lies inside the top: {at:?}"
+        );
+    }
+}
+
+/// The lines of the server's box as they are on the screen: those inside it.
+fn seen(vcx: &mut VisualTestContext, lines: std::ops::Range<usize>) -> Vec<usize> {
+    let shown = bounds(vcx, "log-server").expect("drawn");
+    lines
+        .filter(|line| {
+            bounds(vcx, &format!("text:line {line}"))
+                .is_some_and(|at| at.top() >= shown.top() && at.bottom() <= shown.bottom())
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_log_follows_its_new_lines_unless_it_was_scrolled_up_to_read(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    for line in 0..40 {
+        tell_server(&fake, vcx, child::Event::Log(format!("line {line}")));
+    }
+    let at_end = seen(vcx, 0..40);
+    assert!(at_end.contains(&39) && !at_end.contains(&0), "{at_end:?}");
+
+    // scrolled up to read, the box stays where it is as lines come
+    let shown = bounds(vcx, "log-server").unwrap();
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: shown.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(100.))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    let read = seen(vcx, 0..40);
+    assert!(!read.contains(&39), "scrolled up: {read:?}");
+    // more than the box keeps: none let go while it is read
+    let tell = fake.serve_tell.borrow().clone().unwrap();
+    for line in 40..520 {
+        tell(child::Event::Log(format!("line {line}")));
+    }
+    vcx.run_until_parked();
+    assert_eq!(seen(vcx, 0..45), read, "what is read stays");
+
+    // scrolled back to its end, it follows again
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: shown.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-100_000.))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    tell_server(&fake, vcx, child::Event::Log("line 520".to_owned()));
+    assert!(
+        seen(vcx, 510..521).contains(&520),
+        "{:?}",
+        seen(vcx, 510..521)
+    );
+
+    // left scrolled up, the box of a server started anew follows its lines
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: shown.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(100.))),
+        ..Default::default()
+    });
+    click(vcx, "button-stop-serving");
+    tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
+    click(vcx, "button-serve");
+    for line in 0..40 {
+        tell_server(&fake, vcx, child::Event::Log(format!("line {line}")));
+    }
+    assert!(seen(vcx, 0..40).contains(&39), "{:?}", seen(vcx, 0..40));
+}
+
+/// Turns of a mouse's wheel over `selector`, `down` notches down (up when negative), one after
+/// another: a mouse's wheel is told in lines.
+fn wheel(vcx: &mut VisualTestContext, selector: &str, down: i32) {
+    let at = bounds(vcx, selector).expect("drawn").center();
+    for _ in 0..down.abs() {
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., if down > 0 { -1. } else { 1. })),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_wheel_over_a_log_scrolls_it_and_the_page_only_once_it_is_at_its_end(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    vcx.simulate_resize(size(px(640.), px(640.)));
+    click(vcx, "button-serve");
+    for line in 0..40 {
+        tell_server(&fake, vcx, child::Event::Log(format!("line {line}")));
+    }
+    let page = bounds(vcx, "group-server").unwrap();
+    let at_end = seen(vcx, 0..40);
+    wheel(vcx, "log-server", -3);
+    assert_eq!(bounds(vcx, "group-server"), Some(page), "the page stays");
+    let read = seen(vcx, 0..40);
+    assert_ne!(read, at_end, "the box went up");
+    wheel(vcx, "log-server", 3);
+    assert_eq!(seen(vcx, 0..40), at_end, "and down to its end");
+    assert_eq!(bounds(vcx, "group-server"), Some(page));
+    wheel(vcx, "log-server", 1);
+    assert!(
+        bounds(vcx, "group-server").unwrap().top() < page.top(),
+        "at its end, the page takes the wheel"
+    );
+    assert_eq!(seen(vcx, 0..40), at_end);
+}
+
+#[gpui::test]
+fn a_log_at_its_end_stays_there_as_the_window_narrows(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-serve");
+    // lines that wrap once the window is narrow
+    let line = |n: usize| format!("line {n} {}", "of some words ".repeat(4));
+    for n in 0..30 {
+        tell_server(&fake, vcx, child::Event::Log(line(n)));
+    }
+    let last = |vcx: &mut VisualTestContext| {
+        let shown = bounds(vcx, "log-server").expect("drawn");
+        bounds(vcx, &format!("text:{}", line(29)))
+            .is_some_and(|at| at.bottom() <= shown.bottom() + px(1.))
+    };
+    assert!(last(vcx), "at its end");
+    vcx.simulate_resize(size(px(360.), px(TALL)));
+    vcx.run_until_parked();
+    assert!(last(vcx), "still at its end once its lines wrap");
 }

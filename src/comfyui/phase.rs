@@ -28,6 +28,19 @@ pub enum Event {
     Log(String),
 }
 
+impl From<crate::child::Event> for Event {
+    fn from(event: crate::child::Event) -> Self {
+        match event {
+            crate::child::Event::Log(line) => Self::Log(line),
+            crate::child::Event::Answered => Self::Answered,
+            crate::child::Event::Exited(exit) => Self::Exited(match exit.last {
+                Some(last) => format!("{}: {last}", exit.how),
+                None => exit.how,
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     /// Not installed, or only some of its stages are done (`partly`).

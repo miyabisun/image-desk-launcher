@@ -1,5 +1,5 @@
 //! The parts of the window: a group with its heading, buttons, a choice among several, a bar of
-//! progress, a box of log lines, and the lines that tell a failure. Each carries a debug
+//! progress, a box of log lines with what it keeps (`Feed`), and the lines that tell a failure. Each carries a debug
 //! selector the window's tests find it by.
 
 use gpui::{
@@ -8,10 +8,14 @@ use gpui::{
     prelude::FluentBuilder as _, relative,
 };
 
+use std::{cell::Cell, rc::Rc};
+
+use super::scrollbar::{at_end, takes_wheel};
 use super::theme::{
     BUTTON_PAD_X, BUTTON_PAD_Y, FS_LABEL, FS_SM, FS_TITLE, LOG_HEIGHT, PROGRESS_HEIGHT, RADIUS_SM,
     SP_2, SP_3, Theme,
 };
+use crate::child::lines::Tail;
 
 /// A piece of text that the window's tests can find (`text:<the text>`).
 pub fn text(text: impl Into<SharedString>) -> Div {
@@ -169,29 +173,83 @@ pub fn progress(theme: &Theme, id: &str, done: f32) -> Stateful<Div> {
         )
 }
 
-/// The last lines a program wrote out, oldest first, in a box that scrolls with `scroll`.
-pub fn log<'a>(
-    theme: &Theme,
-    id: &str,
-    lines: impl Iterator<Item = &'a str>,
-    scroll: &ScrollHandle,
-) -> Stateful<Div> {
+/// The last lines a program wrote out, in a box that follows its end until the user scrolls it
+/// up to read, and again once they scroll it back down to its end. While it is read, no line
+/// is let go, so that what is read stays where it is.
+pub struct Feed {
+    lines: Tail,
+    scroll: ScrollHandle,
+    following: Rc<Cell<bool>>,
+}
+
+impl Feed {
+    /// A feed keeping at most `most` lines while it follows its end.
+    #[must_use]
+    pub fn new(most: usize) -> Self {
+        Self {
+            lines: Tail::new(most),
+            scroll: ScrollHandle::new(),
+            following: Rc::new(Cell::new(true)),
+        }
+    }
+
+    pub fn push(&mut self, line: String) {
+        if self.following.get() {
+            self.lines.push(line);
+        } else {
+            self.lines.hold(line);
+        }
+    }
+
+    /// Lets every line go, for a program begun anew, and follows the end again.
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.following.set(true);
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+/// The lines of `feed`, oldest first, in a box. A turn of the wheel over it scrolls the box
+/// while it can move that way, and the page only once the box is at its end: GPUI hands the
+/// turn to every box under the pointer, the inner first.
+pub fn log(theme: &Theme, id: &str, feed: &Feed) -> Div {
     let selector = format!("log-{id}");
+    if feed.following.get() {
+        // at its end however its lines wrap, also once the window is narrowed or widened
+        feed.scroll.scroll_to_bottom();
+    }
+    let (held, following) = (feed.scroll.clone(), Rc::clone(&feed.following));
     div()
-        .id(SharedString::from(selector.clone()))
-        .debug_selector(move || selector.clone())
-        .role(Role::Log)
-        .track_scroll(scroll)
-        .overflow_y_scroll()
-        .max_h(LOG_HEIGHT)
-        .px(SP_3)
-        .py(SP_2)
-        .border_1()
-        .border_color(theme.border)
-        .rounded(RADIUS_SM)
-        .bg(theme.surface_raised)
-        .text_size(FS_SM)
-        .line_height(relative(1.5))
-        .text_color(theme.muted)
-        .children(lines.map(|line| text(line.to_owned())))
+        // the box has moved by the turn when this is told of it, its children first; how far it
+        // can go is as it was last laid out
+        .on_scroll(move |_, _, cx| {
+            let (scrolled, hidden) = (-f32::from(held.offset().y), f32::from(held.max_offset().y));
+            following.set(at_end(scrolled, hidden));
+            if takes_wheel(scrolled, hidden) {
+                cx.stop_propagation();
+            }
+        })
+        .child(
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .role(Role::Log)
+                .track_scroll(&feed.scroll)
+                .overflow_y_scroll()
+                .max_h(LOG_HEIGHT)
+                .px(SP_3)
+                .py(SP_2)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(RADIUS_SM)
+                .bg(theme.surface_raised)
+                .text_size(FS_SM)
+                .line_height(relative(1.5))
+                .text_color(theme.muted)
+                .children(feed.lines.iter().map(|line| text(line.to_owned()))),
+        )
 }

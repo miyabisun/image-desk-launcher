@@ -3,10 +3,7 @@
 //! (`crate::machine`), whose threads tell it what happens through `Event`s.
 
 pub mod install;
-pub mod lines;
 pub mod phase;
 pub mod pins;
 pub mod plan;
-pub mod process;
-pub mod run;
 pub mod unpack;
