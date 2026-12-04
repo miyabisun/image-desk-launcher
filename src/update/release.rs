@@ -17,18 +17,35 @@ use crate::comfyui::pins::Kind;
 pub const REPOSITORY: &str = "https://github.com/miyabi-sunny-side/image-desk";
 
 /// The variable of the environment that names another place to look for releases, laid out as
-/// the repository's web pages are: for tests and for trying an update made on this machine.
+/// the repository's web pages are: for tests and for trying an update made on this machine, in a
+/// build with debug assertions alone.
 pub const FROM: &str = "IMAGE_DESK_UPDATE_FROM";
 
 /// Where releases are looked for: the repository, unless the environment `var` reads from names
-/// another place.
+/// another place and the launcher is a build with debug assertions. A release build looks in the
+/// repository whatever it names.
 #[must_use]
 pub fn source(var: impl Fn(&str) -> Option<OsString>) -> String {
-    var(FROM)
+    source_of(var, cfg!(debug_assertions))
+}
+
+/// As [`source`], the place named taken when `takes`, and else told of and left.
+fn source_of(var: impl Fn(&str) -> Option<OsString>, takes: bool) -> String {
+    let named = var(FROM)
         .and_then(|from| from.into_string().ok())
         .map(|from| from.trim_end_matches('/').to_owned())
-        .filter(|from| !from.is_empty())
-        .unwrap_or_else(|| REPOSITORY.to_owned())
+        .filter(|from| !from.is_empty());
+    match named {
+        Some(from) if takes => from,
+        Some(from) => {
+            tracing::warn!(
+                "{FROM} names {from}, which a release build does not take: releases are looked \
+                 for in {REPOSITORY}"
+            );
+            REPOSITORY.to_owned()
+        }
+        None => REPOSITORY.to_owned(),
+    }
 }
 
 /// The version of the release whose page `location` is, where `{source}/releases/latest` sent
@@ -152,6 +169,18 @@ mod tests {
             REPOSITORY,
             "an empty one is none"
         );
+    }
+
+    #[test]
+    fn a_release_build_looks_in_the_repository_whatever_the_environment_names() {
+        let local = |key: &str| (key == FROM).then(|| OsString::from("http://127.0.0.1:5999/a"));
+        assert_eq!(
+            source_of(local, true),
+            "http://127.0.0.1:5999/a",
+            "a debug build"
+        );
+        assert_eq!(source_of(local, false), REPOSITORY, "a release build");
+        assert_eq!(source_of(|_| None, false), REPOSITORY);
     }
 
     #[test]
