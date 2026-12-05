@@ -336,6 +336,7 @@ pub fn role_name(role: Role) -> &'static str {
     match role {
         Role::Model => "本体",
         Role::TextEncoder => "Text Encoder",
+        Role::ClipVision => "CLIP Vision",
         Role::Vae => "VAE",
         Role::Lora => "LoRA",
         Role::Taesd => "TAESD",

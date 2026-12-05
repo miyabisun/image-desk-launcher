@@ -3539,7 +3539,7 @@ files:
     sha256: 3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     size: 1000000000
     role: controlnet
-  sam3d_body/sam_3d_body.safetensors:
+  detection/sam_3d_body.safetensors:
     url: https://example.com/sam_3d_body.safetensors
     sha256: 2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     size: 2800000000
@@ -3574,7 +3574,7 @@ tools:
     kind: sam-3d-body
     name: SAM 3D Body
     files:
-      - path: sam3d_body/sam_3d_body.safetensors
+      - path: detection/sam_3d_body.safetensors
 bundles:
   - id: illustrious-pose
     name: Illustrious ポーズ制御セット

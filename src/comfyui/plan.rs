@@ -1457,10 +1457,9 @@ mod tests {
         // New pose / 3D model folders are automatically emitted from Role::ALL.
         for folder in [
             "controlnet",
-            "sam3d_body",
+            "detection",
+            "clip_vision",
             "vggt",
-            "trellis2",
-            "hunyuan3d",
             "unirig",
             "make_it_animatable",
         ] {

@@ -160,7 +160,7 @@ files:
     sha256: 0000000000000000000000000000000000000000000000000000000000000000
     size: 2513342408
     role: controlnet
-  sam3d_body/sam_3d_body_dinov3_bf16.safetensors:
+  detection/sam_3d_body_dinov3_bf16.safetensors:
     url: https://example.com/sam_3d_body_dinov3_bf16.safetensors
     sha256: 0000000000000000000000000000000000000000000000000000000000000000
     size: 2830737652
@@ -192,7 +192,7 @@ tools:
     kind: sam-3d-body
     name: SAM 3D Body
     files:
-      - path: sam3d_body/sam_3d_body_dinov3_bf16.safetensors
+      - path: detection/sam_3d_body_dinov3_bf16.safetensors
 controlnets:
   - id: sdxl-union-promax
     family: sdxl
