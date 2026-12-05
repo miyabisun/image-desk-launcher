@@ -864,8 +864,8 @@ fi
         let desk = desk(&[("python", &[]), ("venv", &["python"])]);
         assert_eq!(desk.install().0, Outcome::Done);
 
-        let node_mark = desk.layout.marks().join("ComfyUI-SAM3DBody");
-        let pkg_mark = desk.layout.marks().join("packages-ComfyUI-SAM3DBody");
+        let node_mark = desk.layout.marks().join("ComfyUI-OrbitX2V");
+        let pkg_mark = desk.layout.marks().join("packages-ComfyUI-OrbitX2V");
         std::fs::write(&node_mark, "node mark").unwrap();
         std::fs::write(&pkg_mark, "pkg mark").unwrap();
 

@@ -3584,7 +3584,7 @@ bundles:
     name: 3D ポーズ抽出セット
     summary: 1 枚絵から 3D 骨格を抽出
     entries: [sam-3d-body]
-    nodes: [ComfyUI-SAM3DBody]
+    nodes: [ComfyUI-OrbitX2V]
 ";
 
 fn write_bundle_catalog(places: &Places) {
@@ -3776,7 +3776,7 @@ fn bundle_install_runs_optional_nodes_first_with_progress_and_log_then_queues_mo
         Event::Stage {
             index: 0,
             total: 2,
-            label: "ComfyUI-SAM3DBody の取得".to_owned(),
+            label: "ComfyUI-OrbitX2V の取得".to_owned(),
         },
     );
     tell(
@@ -3796,7 +3796,7 @@ fn bundle_install_runs_optional_nodes_first_with_progress_and_log_then_queues_mo
     assert_eq!(bar.size.height, px(8.));
     assert!(shows(
         vcx,
-        "ノード導入中 1/2 ComfyUI-SAM3DBody の取得（7.1 / 14.2 MB）"
+        "ノード導入中 1/2 ComfyUI-OrbitX2V の取得（7.1 / 14.2 MB）"
     ));
     assert!(bounds(vcx, "bundle-log-pose-extract-3d").is_some());
     assert!(shows(vcx, "Resolved 12 packages in 0.4s"));

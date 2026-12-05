@@ -260,23 +260,12 @@ pub struct OptionalNode {
 }
 
 /// Optional 3D / pose custom nodes, pinned by commit archive SHA-256 and hash-locked packages.
-pub const OPTIONAL_NODES: [OptionalNode; 6] = [
-    OptionalNode {
-        node: Node {
-            name: "ComfyUI-SAM3DBody",
-            origin: Origin::Fetched(Archive {
-                url: "https://github.com/PozzettiAndrea/ComfyUI-SAM3DBody/archive/6800ef98f25e407f46ad06e5ab8bb5c62e8cec8e.zip",
-                sha256: "67bd7923957417fbcc6a13269c331e6b8ac359999ab6ddca7d92ee8ad0fbcf6e",
-                size: 14_248_057,
-                kind: Kind::Zip,
-            }),
-            requirements: true,
-        },
-        packages_stage_id: "packages-ComfyUI-SAM3DBody",
-        lock_file_name: "optional-ComfyUI-SAM3DBody.txt",
-        packages_lock: Some(include_str!("../../locks/optional/ComfyUI-SAM3DBody.txt")),
-        unavailable: None,
-    },
+///
+/// Only custom nodes that run cleanly inside the launcher's isolated Windows Python 3.12 venv
+/// without `comfy-env`/`pixi`, `git`, Blender (`bpy`), or CUDA compilation (`nvcc`) are marked
+/// installable (`unavailable: None`). Nodes superseded by ComfyUI `v0.47.1` core nodes or
+/// requiring unsupported toolchains carry an explicit `unavailable` reason.
+pub const OPTIONAL_NODES: [OptionalNode; 7] = [
     OptionalNode {
         node: Node {
             name: "ComfyUI-OrbitX2V",
@@ -295,6 +284,24 @@ pub const OPTIONAL_NODES: [OptionalNode; 6] = [
     },
     OptionalNode {
         node: Node {
+            name: "ComfyUI-SAM3DBody",
+            origin: Origin::Fetched(Archive {
+                url: "https://github.com/PozzettiAndrea/ComfyUI-SAM3DBody/archive/6800ef98f25e407f46ad06e5ab8bb5c62e8cec8e.zip",
+                sha256: "67bd7923957417fbcc6a13269c331e6b8ac359999ab6ddca7d92ee8ad0fbcf6e",
+                size: 14_248_057,
+                kind: Kind::Zip,
+            }),
+            requirements: false,
+        },
+        packages_stage_id: "packages-ComfyUI-SAM3DBody",
+        lock_file_name: "optional-ComfyUI-SAM3DBody.txt",
+        packages_lock: None,
+        unavailable: Some(
+            "SAM 3D Body は ComfyUI v0.47.1 標準ノードで動作します（カスタムノード版は comfy-env・pixi・bpy・CUDA 拡張を要求するためランチャー単体では導入できません）",
+        ),
+    },
+    OptionalNode {
+        node: Node {
             name: "ComfyUI-TRELLIS2",
             origin: Origin::Fetched(Archive {
                 url: "https://github.com/PozzettiAndrea/ComfyUI-TRELLIS2/archive/3e696f2cf174dba141c9efce0205e9a2d87e908a.zip",
@@ -302,12 +309,14 @@ pub const OPTIONAL_NODES: [OptionalNode; 6] = [
                 size: 23_542_999,
                 kind: Kind::Zip,
             }),
-            requirements: true,
+            requirements: false,
         },
         packages_stage_id: "packages-ComfyUI-TRELLIS2",
         lock_file_name: "optional-ComfyUI-TRELLIS2.txt",
-        packages_lock: Some(include_str!("../../locks/optional/ComfyUI-TRELLIS2.txt")),
-        unavailable: None,
+        packages_lock: None,
+        unavailable: Some(
+            "TRELLIS.2 は ComfyUI v0.47.1 標準ノードで動作します（カスタムノード版は comfy-env・pixi・flex_gemm / cumesh 等の CUDA 拡張を要求するためランチャー単体では導入できません）",
+        ),
     },
     OptionalNode {
         node: Node {
@@ -318,14 +327,14 @@ pub const OPTIONAL_NODES: [OptionalNode; 6] = [
                 size: 6_739_999,
                 kind: Kind::Zip,
             }),
-            requirements: true,
+            requirements: false,
         },
         packages_stage_id: "packages-ComfyUI-Hunyuan3DWrapper",
         lock_file_name: "optional-ComfyUI-Hunyuan3DWrapper.txt",
-        packages_lock: Some(include_str!(
-            "../../locks/optional/ComfyUI-Hunyuan3DWrapper.txt"
-        )),
-        unavailable: None,
+        packages_lock: None,
+        unavailable: Some(
+            "Hunyuan3D は ComfyUI v0.47.1 標準ノードで動作します（カスタムノード版は PyTorch 2.6 + CUDA 12.6 専用 custom_rasterizer / nvcc ビルドを要求するためランチャー単体では導入できません）",
+        ),
     },
     OptionalNode {
         node: Node {
@@ -336,12 +345,14 @@ pub const OPTIONAL_NODES: [OptionalNode; 6] = [
                 size: 28_997_346,
                 kind: Kind::Zip,
             }),
-            requirements: true,
+            requirements: false,
         },
         packages_stage_id: "packages-ComfyUI-UniRig",
         lock_file_name: "optional-ComfyUI-UniRig.txt",
-        packages_lock: Some(include_str!("../../locks/optional/ComfyUI-UniRig.txt")),
-        unavailable: None,
+        packages_lock: None,
+        unavailable: Some(
+            "comfy-env（pixi）・Blender bpy・C コンパイラ・torch-scatter / spconv 等の CUDA 拡張が必要なためランチャー単体では導入できません",
+        ),
     },
     OptionalNode {
         node: Node {
@@ -357,7 +368,27 @@ pub const OPTIONAL_NODES: [OptionalNode; 6] = [
         packages_stage_id: "packages-ComfyUI_Make-It-Animatable",
         lock_file_name: "optional-ComfyUI_Make-It-Animatable.txt",
         packages_lock: None,
-        unavailable: None,
+        unavailable: Some(
+            "実行時に git clone・Python 3.11 別 venv・Blender・認証必須の Mixamo データセットを要求するためランチャー単体では導入できません",
+        ),
+    },
+    OptionalNode {
+        node: Node {
+            name: "camera-comfyUI",
+            origin: Origin::Fetched(Archive {
+                url: "https://github.com/Alexankharin/camera-comfyUI/archive/a2f48da1a4a282eae08966c58ca243658a4f7e84.zip",
+                sha256: "0c75f8bf51cf96bc3cdf1bbe165691410eb8b35f92016b613501523bc37b4a7e",
+                size: 76_947_421,
+                kind: Kind::Zip,
+            }),
+            requirements: false,
+        },
+        packages_stage_id: "packages-camera-comfyUI",
+        lock_file_name: "optional-camera-comfyUI.txt",
+        packages_lock: None,
+        unavailable: Some(
+            "VGGT は PyPI 未公開のため git / install.py を要求し、transformers==4.50.0 固定が基本環境と競合するためランチャー単体では導入できません",
+        ),
     },
 ];
 
@@ -367,18 +398,27 @@ pub fn optional_node(id: &str) -> Option<&'static OptionalNode> {
     OPTIONAL_NODES.iter().find(|opt| opt.node.name == id)
 }
 
-/// Expected header of an optional node's lock file.
+/// Expected header of an optional node's lock file against `pins`.
 #[must_use]
-pub fn optional_packages_lock_header(opt: &OptionalNode) -> String {
+pub fn optional_packages_lock_header_of(pins: &Pins, opt: &OptionalNode) -> String {
     format!(
-        "# Optional custom node packages for {}, locked for every system with hashes\n\
+        "# Optional custom node packages for {}, locked for every system with hashes by\n\
+         #   cargo run -p image-desk-launcher --example lock\n\
          # from {} (sha256 {})\n\
-         # agreeing with the lock of PyTorch (sha256 {})\n",
+         # agreeing with the lock of PyTorch (sha256 {})\n\
+         # and the lock of packages (sha256 {})\n",
         opt.node.name,
         opt.node.name,
         opt.node.lock_checksum(),
-        sha256(PINS.torch_lock),
+        sha256(pins.torch_lock),
+        sha256(pins.packages_lock),
     )
+}
+
+/// Expected header of an optional node's lock file against [`PINS`].
+#[must_use]
+pub fn optional_packages_lock_header(opt: &OptionalNode) -> String {
+    optional_packages_lock_header_of(&PINS, opt)
 }
 
 /// PyPI, where every package but PyTorch's own comes from.
@@ -602,8 +642,32 @@ mod tests {
         );
     }
 
+    fn parse_locked_versions(lock: &str) -> std::collections::BTreeMap<String, String> {
+        let mut versions = std::collections::BTreeMap::new();
+        for line in lock.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('#')
+                || !trimmed.starts_with(|c: char| c.is_ascii_alphanumeric())
+            {
+                continue;
+            }
+            if let Some((name, rest)) = trimmed.split_once("==") {
+                let version = rest
+                    .split([' ', ';', '\\'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim();
+                versions.insert(name.to_ascii_lowercase(), version.to_owned());
+            }
+        }
+        versions
+    }
+
     #[test]
     fn optional_nodes_are_pinned_and_hash_locked_consistently() {
+        let base_torch = parse_locked_versions(PINS.torch_lock);
+        let base_pkgs = parse_locked_versions(PINS.packages_lock);
         for opt in &OPTIONAL_NODES {
             let Origin::Fetched(archive) = opt.node.origin else {
                 panic!("optional node {} should be fetched", opt.node.name);
@@ -617,10 +681,17 @@ mod tests {
                 "{}",
                 opt.node.name
             );
+            if opt.unavailable.is_some() {
+                assert!(
+                    opt.packages_lock.is_none() && !opt.node.requirements,
+                    "unavailable optional node {} must not carry an unused lock",
+                    opt.node.name
+                );
+            }
             if let Some(lock) = opt.packages_lock {
                 assert!(
                     lock.starts_with(&optional_packages_lock_header(opt)),
-                    "optional lock header mismatch for {}",
+                    "optional lock header mismatch for {} (run `cargo run -p image-desk-launcher --example lock -- --optional-only`)",
                     opt.node.name
                 );
                 assert!(
@@ -628,16 +699,38 @@ mod tests {
                     "missing hashes in {}",
                     opt.node.name
                 );
-                for name in PINS.torch_names() {
+                for (name, ver) in parse_locked_versions(lock) {
                     assert!(
-                        !lock.contains(&format!("\n{name}==")),
-                        "{name} must come from torch.txt, not {}",
+                        !base_torch.contains_key(&name),
+                        "{name}=={ver} in {} duplicates/conflicts with locks/torch.txt",
+                        opt.node.name
+                    );
+                    assert!(
+                        !base_pkgs.contains_key(&name),
+                        "{name}=={ver} in {} duplicates/conflicts with locks/packages.txt",
                         opt.node.name
                     );
                 }
             }
         }
-        assert!(optional_node("ComfyUI-SAM3DBody").is_some());
+        assert!(
+            optional_node("ComfyUI-OrbitX2V")
+                .is_some_and(|opt| opt.unavailable.is_none() && opt.packages_lock.is_some()),
+            "ComfyUI-OrbitX2V is installable and hash-locked"
+        );
+        for unavailable_name in [
+            "ComfyUI-SAM3DBody",
+            "ComfyUI-TRELLIS2",
+            "ComfyUI-Hunyuan3DWrapper",
+            "ComfyUI-UniRig",
+            "ComfyUI_Make-It-Animatable",
+            "camera-comfyUI",
+        ] {
+            assert!(
+                optional_node(unavailable_name).is_some_and(|opt| opt.unavailable.is_some()),
+                "{unavailable_name} must be explicitly marked unavailable"
+            );
+        }
         assert!(optional_node("unknown-node").is_none());
     }
 }

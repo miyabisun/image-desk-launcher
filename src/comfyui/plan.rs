@@ -1473,7 +1473,7 @@ mod tests {
     }
 
     #[test]
-    fn optional_nodes_plan_builds_isolated_stages_and_rejects_unknown_nodes() {
+    fn optional_nodes_plan_builds_isolated_stages_and_rejects_unknown_or_unavailable_nodes() {
         let layout = linux();
         // Default ComfyUI plan does not bundle optional 3D nodes.
         let default_plan = plan(&layout);
@@ -1481,87 +1481,68 @@ mod tests {
         assert!(!default_ids.contains(&"ComfyUI-SAM3DBody"));
         assert!(!default_ids.contains(&"ComfyUI-OrbitX2V"));
 
-        // Optional plan for a node with requirements has unpack + uv package stages.
-        let opt = optional_nodes_plan(
-            &layout,
-            &[
-                "ComfyUI-SAM3DBody",
-                "ComfyUI_Make-It-Animatable",
-                "ComfyUI-SAM3DBody",
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            ids(&opt),
-            [
-                "ComfyUI-SAM3DBody",
-                "packages-ComfyUI-SAM3DBody",
-                "ComfyUI_Make-It-Animatable"
-            ]
-        );
+        // Optional plan for an installable node deduplicates ids and builds unpack + uv stages.
+        let opt = optional_nodes_plan(&layout, &["ComfyUI-OrbitX2V", "ComfyUI-OrbitX2V"]).unwrap();
+        assert_eq!(ids(&opt), ["ComfyUI-OrbitX2V", "packages-ComfyUI-OrbitX2V"]);
         assert!(!optional_node_installed(
             &layout,
-            "ComfyUI-SAM3DBody",
+            "ComfyUI-OrbitX2V",
             |_| None
         ));
         // Without comfyui and venv marks, optional node marks alone do not count as installed.
         let opt_only = done(&opt);
         assert!(!optional_node_installed(
             &layout,
-            "ComfyUI-SAM3DBody",
+            "ComfyUI-OrbitX2V",
             &opt_only
         ));
         let base_marks = done(&default_plan);
         let both = |id: &str| base_marks(id).or_else(|| opt_only(id));
-        assert!(optional_node_installed(&layout, "ComfyUI-SAM3DBody", both));
-        assert!(optional_node_installed(
-            &layout,
-            "ComfyUI_Make-It-Animatable",
-            both
-        ));
+        assert!(optional_node_installed(&layout, "ComfyUI-OrbitX2V", both));
 
         // Unknown node fails cleanly with an explicit reason.
         let err = optional_nodes_plan(&layout, &["ComfyUI-NoSuchNode"]).unwrap_err();
         assert!(err.contains("ComfyUI-NoSuchNode"), "{err}");
+
+        // Every explicitly unavailable custom node fails with its concrete reason.
+        for unavailable in [
+            "ComfyUI-SAM3DBody",
+            "ComfyUI-TRELLIS2",
+            "ComfyUI-Hunyuan3DWrapper",
+            "ComfyUI-UniRig",
+            "ComfyUI_Make-It-Animatable",
+            "camera-comfyUI",
+        ] {
+            let err = optional_nodes_plan(&layout, &[unavailable]).unwrap_err();
+            assert!(
+                err.contains(unavailable) && err.contains("導入できません"),
+                "{unavailable}: {err}"
+            );
+            assert!(!optional_node_installed(&layout, unavailable, both));
+        }
     }
 
     #[test]
     fn optional_nodes_require_matching_comfyui_and_venv_marks() {
         let layout = linux();
         let base_marks = done(&plan(&layout));
-        let opt_marks = done(
-            &optional_nodes_plan(
-                &layout,
-                &["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
-            )
-            .unwrap(),
-        );
+        let opt_marks = done(&optional_nodes_plan(&layout, &["ComfyUI-OrbitX2V"]).unwrap());
         let all = |id: &str| base_marks(id).or_else(|| opt_marks(id));
-        assert!(optional_node_installed(&layout, "ComfyUI-SAM3DBody", all));
+        assert!(optional_node_installed(&layout, "ComfyUI-OrbitX2V", all));
 
-        // Missing comfyui mark invalidates both nodes.
+        // Missing comfyui mark invalidates the node.
         let no_comfyui = |id: &str| (id != "comfyui").then(|| all(id)).flatten();
         assert!(!optional_node_installed(
             &layout,
-            "ComfyUI-SAM3DBody",
-            no_comfyui
-        ));
-        assert!(!optional_node_installed(
-            &layout,
-            "ComfyUI_Make-It-Animatable",
+            "ComfyUI-OrbitX2V",
             no_comfyui
         ));
 
-        // Missing venv mark invalidates package-using nodes, but not pure-file nodes.
+        // Missing venv mark invalidates package-using nodes.
         let no_venv = |id: &str| (id != "venv").then(|| all(id)).flatten();
         assert!(!optional_node_installed(
             &layout,
-            "ComfyUI-SAM3DBody",
-            no_venv
-        ));
-        assert!(optional_node_installed(
-            &layout,
-            "ComfyUI_Make-It-Animatable",
+            "ComfyUI-OrbitX2V",
             no_venv
         ));
     }
@@ -1569,13 +1550,7 @@ mod tests {
     #[test]
     fn optional_nodes_require_reinstall_after_comfyui_update_or_venv_recreation() {
         let layout = linux();
-        let opt_marks = done(
-            &optional_nodes_plan(
-                &layout,
-                &["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
-            )
-            .unwrap(),
-        );
+        let opt_marks = done(&optional_nodes_plan(&layout, &["ComfyUI-OrbitX2V"]).unwrap());
 
         // Updating ComfyUI pin invalidates node unpack stages (even after base comfyui updates).
         let updated_comfy = Pins {
@@ -1588,24 +1563,20 @@ mod tests {
         };
         let base_updated_comfy = done(&plan_of(&layout, &updated_comfy));
         let after_comfy_update = |id: &str| base_updated_comfy(id).or_else(|| opt_marks(id));
-        let opt_after_comfy = optional_nodes_plan_of(
-            &layout,
-            &updated_comfy,
-            &["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
-        )
-        .unwrap();
+        let opt_after_comfy =
+            optional_nodes_plan_of(&layout, &updated_comfy, &["ComfyUI-OrbitX2V"]).unwrap();
         assert_eq!(
             named(
                 &opt_after_comfy,
                 &opt_after_comfy.pending(after_comfy_update)
             ),
-            ["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
-            "node archives must unpack again; unchanged venv packages stay done"
+            ["ComfyUI-OrbitX2V"],
+            "node archive must unpack again; unchanged venv packages stay done"
         );
         assert!(!optional_node_installed_of(
             &layout,
             &updated_comfy,
-            "ComfyUI-SAM3DBody",
+            "ComfyUI-OrbitX2V",
             after_comfy_update
         ));
 
@@ -1616,27 +1587,17 @@ mod tests {
         };
         let base_updated_python = done(&plan_of(&layout, &updated_python));
         let after_venv_update = |id: &str| base_updated_python(id).or_else(|| opt_marks(id));
-        let opt_after_venv = optional_nodes_plan_of(
-            &layout,
-            &updated_python,
-            &["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
-        )
-        .unwrap();
+        let opt_after_venv =
+            optional_nodes_plan_of(&layout, &updated_python, &["ComfyUI-OrbitX2V"]).unwrap();
         assert_eq!(
             named(&opt_after_venv, &opt_after_venv.pending(after_venv_update)),
-            ["packages-ComfyUI-SAM3DBody"],
+            ["packages-ComfyUI-OrbitX2V"],
             "venv recreation requires reinstalling optional packages"
         );
         assert!(!optional_node_installed_of(
             &layout,
             &updated_python,
-            "ComfyUI-SAM3DBody",
-            after_venv_update
-        ));
-        assert!(optional_node_installed_of(
-            &layout,
-            &updated_python,
-            "ComfyUI_Make-It-Animatable",
+            "ComfyUI-OrbitX2V",
             after_venv_update
         ));
 
@@ -1646,7 +1607,7 @@ mod tests {
         let after_move = |id: &str| base_elsewhere(id).or_else(|| opt_marks(id));
         assert!(!optional_node_installed(
             &elsewhere,
-            "ComfyUI-SAM3DBody",
+            "ComfyUI-OrbitX2V",
             after_move
         ));
     }

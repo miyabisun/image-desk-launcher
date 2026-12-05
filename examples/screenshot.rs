@@ -209,7 +209,6 @@ bundles:
     name: 3D ポーズ抽出セット
     summary: 1 枚絵から 3D 人体骨格を抽出
     entries: [sam-3d-body]
-    nodes: [ComfyUI-SAM3DBody]
 ";
 
 struct Shot {
