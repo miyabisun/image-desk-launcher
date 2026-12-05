@@ -8,24 +8,33 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
-use image_desk_catalog::{Entry, Family, Operation};
+use image_desk_catalog::{Bundle, Entry, Family, Operation};
 
 use super::{
     Launcher,
     theme::{FS_BODY, FS_SM, RADIUS_SM, SP_1, SP_2, SP_3, tabular},
-    view_model::{ModelFilter, matches_filter, model_size_meta},
+    view_model::{ModelFilter, bundle_meta, matches_filter, model_size_meta},
     widgets::{
         button, card, destructive_button, divider, field, filter_chip, note, primary_button,
         progress, quiet_button, row, section, text, trouble,
     },
 };
 use crate::{
+    comfyui::{
+        install,
+        phase::Event as ComfyEvent,
+        pins::optional_node,
+        plan::{optional_node_installed, optional_nodes_plan},
+    },
     fetch::Why,
     machine::Outcome,
     models::{
         catalogs::{self, DEFAULT_CATALOG_URL, LocalState},
         download::{Event, Job},
-        plan::{Removal, Standing, standing, to_come, total, wants},
+        plan::{
+            Removal, Standing, bundle_installed_count, bundle_missing_entries, bundle_standing,
+            bundle_to_come, bundle_total_size, standing, to_come, total, wants,
+        },
         queue::{Asked, amount, role_name},
         shelf::{self, Held, Shelf, place},
     },
@@ -49,13 +58,18 @@ fn family_name(family: Family) -> &'static str {
 }
 
 /// What is said above the tools of the catalog.
-const TOOLS_HEADING: &str = "道具（2 倍化・背景の切り抜き）";
+const TOOLS_HEADING: &str = "道具（2 倍化・切り抜き・3D）";
 
 /// What a tool is said to do, after its name.
 const fn does(operation: Operation) -> &'static str {
     match operation {
         Operation::Upscale => "2 倍化",
         Operation::Cutout => "背景の切り抜き",
+        Operation::PoseExtract => "3D ポーズ抽出",
+        Operation::Turnaround => "360° ターンアラウンド",
+        Operation::Vggt => "3D 幾何推定",
+        Operation::Mesh3d => "3D メッシュ生成",
+        Operation::Rig3d => "自動リギング",
     }
 }
 
@@ -90,6 +104,23 @@ const FAMILIES: [Family; 7] = [
 pub(super) struct Removing {
     pub id: String,
     pub removal: Removal,
+}
+
+/// Optional custom node installation running as the first step of a bundle install.
+pub(super) struct BundleNodeInstall {
+    pub bundle_id: String,
+    pub pending_entries: Vec<String>,
+    pub stage_label: String,
+}
+
+/// UI and install state for catalog bundles.
+#[derive(Default)]
+pub(super) struct BundleState {
+    pub expanded: std::collections::BTreeSet<String>,
+    pub trouble: std::collections::BTreeMap<String, String>,
+    pub node_install: Option<BundleNodeInstall>,
+    pub node_stop: Option<Box<dyn crate::machine::Stop>>,
+    pub node_generation: u64,
 }
 
 impl Launcher {
@@ -442,14 +473,227 @@ impl Launcher {
         cx.notify();
     }
 
-    /// The models tab view: filter/free toolbar, catalog card, and family/tool cards.
+    /// Returns the IDs of optional custom nodes required by `bundle` that are not installed yet.
+    fn bundle_missing_nodes<'a>(&self, bundle: &'a Bundle) -> Vec<&'a str> {
+        let layout = self.layout();
+        let kept = install::marks(&layout);
+        bundle
+            .nodes
+            .iter()
+            .filter(|id| !optional_node_installed(&layout, id, &kept))
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Whether `bundle` is currently installing its optional nodes or downloading any of its
+    /// entries.
+    fn bundle_is_busy(&self, bundle: &Bundle) -> bool {
+        self.bundles
+            .node_install
+            .as_ref()
+            .is_some_and(|job| job.bundle_id == bundle.id)
+            || bundle.entries.iter().any(|id| self.queue.busy(id))
+    }
+
+    /// Starts installing `bundle_id`: verifies free drive space first, installs any missing
+    /// optional custom nodes, and then enqueues all missing model/tool/ControlNet entries into
+    /// the serial download queue.
+    fn install_bundle(&mut self, bundle_id: &str, cx: &mut Context<Self>) {
+        self.look_at_models();
+        let Some(bundle) = self.catalog.bundle(bundle_id).cloned() else {
+            return;
+        };
+        if self.bundle_is_busy(&bundle) {
+            return;
+        }
+        self.bundles.trouble.remove(bundle_id);
+
+        let missing_entries: Vec<String> =
+            bundle_missing_entries(&bundle, &self.catalog, &self.shelf)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        let missing_nodes: Vec<String> = self
+            .bundle_missing_nodes(&bundle)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if missing_entries.is_empty() && missing_nodes.is_empty() {
+            return;
+        }
+
+        // Check combined remaining disk space for active queue + this bundle's missing entries.
+        let need_entries: Vec<Entry<'_>> = self
+            .queue
+            .busy_ids()
+            .into_iter()
+            .chain(missing_entries.iter().map(String::as_str))
+            .filter_map(|id| self.catalog.entry(id))
+            .collect();
+        let need = to_come(&self.catalog, need_entries, &self.shelf);
+        if let Ok(free) = self.free
+            && need > free
+        {
+            self.bundles.trouble.insert(
+                bundle_id.to_owned(),
+                format!(
+                    "空き容量が足りません: 取得に {} 要りますが、空きは {} です（{}）",
+                    amount(need),
+                    amount(free),
+                    self.models_folder().display()
+                ),
+            );
+            cx.notify();
+            return;
+        }
+
+        if !missing_nodes.is_empty() {
+            if self.bundles.node_install.is_some() {
+                self.bundles.trouble.insert(
+                    bundle_id.to_owned(),
+                    "他のセットのカスタムノードを導入中です。完了してからお試しください。"
+                        .to_owned(),
+                );
+                cx.notify();
+                return;
+            }
+            let node_refs: Vec<&str> = missing_nodes.iter().map(String::as_str).collect();
+            let layout = self.layout();
+            let plan = match optional_nodes_plan(&layout, &node_refs) {
+                Ok(plan) => plan,
+                Err(why) => {
+                    self.bundles.trouble.insert(bundle_id.to_owned(), why);
+                    cx.notify();
+                    return;
+                }
+            };
+            self.bundles.node_generation += 1;
+            let generation = self.bundles.node_generation;
+            let first_label = plan
+                .stages
+                .first()
+                .map_or_else(|| "ノードの導入".to_owned(), |s| s.label.clone());
+            self.bundles.node_install = Some(BundleNodeInstall {
+                bundle_id: bundle_id.to_owned(),
+                pending_entries: missing_entries,
+                stage_label: first_label,
+            });
+            let (send, events) = async_channel::unbounded::<ComfyEvent>();
+            super::heed_bursts(cx, events, move |this, event, cx| {
+                if this.bundles.node_generation == generation {
+                    this.heed_bundle_nodes(&event, cx);
+                    cx.notify();
+                }
+            });
+            self.bundles.node_stop = Some(self.machine.install(
+                plan,
+                layout,
+                Arc::new(move |event| {
+                    let _ = send.try_send(event);
+                }),
+            ));
+            cx.notify();
+            return;
+        }
+
+        self.enqueue_bundle_entries(bundle_id, &missing_entries, cx);
+    }
+
+    /// Handles progress and completion of optional custom node installation for a bundle.
+    fn heed_bundle_nodes(&mut self, event: &ComfyEvent, cx: &mut Context<Self>) {
+        match event {
+            ComfyEvent::Stage { label, .. } => {
+                if let Some(job) = &mut self.bundles.node_install {
+                    job.stage_label.clone_from(label);
+                }
+            }
+            ComfyEvent::InstallEnded(outcome) => {
+                self.bundles.node_stop = None;
+                let Some(job) = self.bundles.node_install.take() else {
+                    return;
+                };
+                match outcome {
+                    Outcome::Done => {
+                        self.enqueue_bundle_entries(&job.bundle_id, &job.pending_entries, cx);
+                    }
+                    Outcome::Stopped => {}
+                    Outcome::Failed(why) => {
+                        self.bundles.trouble.insert(job.bundle_id, why.clone());
+                    }
+                }
+            }
+            ComfyEvent::Fetched { .. }
+            | ComfyEvent::Log(_)
+            | ComfyEvent::Answered
+            | ComfyEvent::Exited(_)
+            | ComfyEvent::Removed(_) => {}
+        }
+    }
+
+    /// Enqueues `entry_ids` into the serial download queue, starting the first immediately if idle.
+    fn enqueue_bundle_entries(
+        &mut self,
+        bundle_id: &str,
+        entry_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let mut first_now: Option<String> = None;
+        for id in entry_ids {
+            if self.catalog.entry(id).is_none() {
+                continue;
+            }
+            if let Err(why) = shelf::ask(&self.models_folder(), id) {
+                self.bundles.trouble.insert(
+                    bundle_id.to_owned(),
+                    format!("取得を始められませんでした: {why}"),
+                );
+                break;
+            }
+            if self.queue.ask(id) == Asked::Now && first_now.is_none() {
+                first_now = Some(id.clone());
+            }
+        }
+        if let Some(id) = first_now {
+            self.begin_fetch(id, cx);
+        }
+        self.look_at_models();
+        cx.notify();
+    }
+
+    /// Stops an in-progress bundle install (optional node install and/or queued model fetches).
+    fn stop_bundle(&mut self, bundle_id: &str, cx: &mut Context<Self>) {
+        if self
+            .bundles
+            .node_install
+            .as_ref()
+            .is_some_and(|job| job.bundle_id == bundle_id)
+            && let Some(stop) = &self.bundles.node_stop
+        {
+            stop.stop();
+        }
+        let entries: Vec<String> = self
+            .catalog
+            .bundle(bundle_id)
+            .map(|b| b.entries.clone())
+            .unwrap_or_default();
+        for id in entries {
+            if self.queue.busy(&id) {
+                self.stop_model(&id, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The models tab view: filter/free toolbar, catalog card, bundles card, and family/tool cards.
     pub(super) fn models_page(
         &self,
         theme: &super::Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let has_catalog_entries = !self.catalog.models.is_empty() || !self.catalog.tools.is_empty();
+        let has_catalog_entries = !self.catalog.models.is_empty()
+            || !self.catalog.tools.is_empty()
+            || !self.catalog.controlnets.is_empty();
         let free = match &self.free {
             Ok(free) => format!("空き容量 {}", amount(*free)),
             Err(why) => format!("空き容量不明: {why}"),
@@ -481,6 +725,7 @@ impl Launcher {
             );
 
         let catalog_card = self.catalog_card(theme, window, cx);
+        let bundles_section = self.bundles_section(theme, cx);
 
         let families: Vec<_> = families_in_order()
             .filter_map(|family| {
@@ -504,9 +749,12 @@ impl Launcher {
             })
             .collect();
 
+        let controlnets_section = self.controlnets_section(theme, cx);
         let tools_section = self.tools_section(theme, cx);
         let filtered_empty = has_catalog_entries
+            && bundles_section.is_none()
             && families.is_empty()
+            && controlnets_section.is_none()
             && tools_section.is_none()
             && self.model_filter != ModelFilter::All;
 
@@ -518,7 +766,9 @@ impl Launcher {
             .gap(SP_3 + SP_1)
             .child(toolbar)
             .child(catalog_card)
+            .children(bundles_section)
             .children(families)
+            .children(controlnets_section)
             .children(tools_section)
             .when(filtered_empty, |container| {
                 container.child(
@@ -826,6 +1076,284 @@ impl Launcher {
                         ),
                     ),
             )
+    }
+
+    /// The bundles section ("機能セット") placed directly below the catalog card.
+    /// Hidden when the catalog defines no bundles.
+    fn bundles_section(
+        &self,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if self.catalog.bundles.is_empty() {
+            return None;
+        }
+        let visible: Vec<&Bundle> = self
+            .catalog
+            .bundles
+            .iter()
+            .filter(|bundle| {
+                let st = bundle_standing(bundle, &self.catalog, &self.shelf);
+                let missing_nodes = self.bundle_missing_nodes(bundle).len();
+                let effective = if st == Standing::Installed && missing_nodes > 0 {
+                    Standing::Partly
+                } else {
+                    st
+                };
+                matches_filter(self.model_filter, effective)
+            })
+            .collect();
+        if visible.is_empty() {
+            return None;
+        }
+        let mut items = Vec::with_capacity(visible.len().saturating_mul(2));
+        for (index, bundle) in visible.into_iter().enumerate() {
+            if index > 0 {
+                items.push(divider(theme).into_any_element());
+            }
+            items.push(self.bundle_item(bundle, theme, cx).into_any_element());
+        }
+        Some(
+            section(theme, "bundles", "機能セット")
+                .child(card(theme, "card-bundles", "機能セット").children(items)),
+        )
+    }
+
+    /// Single lifecycle-exclusive action button for a bundle row (or `None` when fully installed).
+    fn bundle_action_button(
+        id: &str,
+        busy: bool,
+        fully_installed: bool,
+        fresh: bool,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if busy {
+            let id_click = id.to_owned();
+            Some(
+                button(theme, &format!("bundle-stop-{id}"), "中止", true)
+                    .on_click(cx.listener(move |this, _, _, cx| this.stop_bundle(&id_click, cx)))
+                    .into_any_element(),
+            )
+        } else if fully_installed {
+            None
+        } else {
+            let label = if fresh {
+                "セットを導入"
+            } else {
+                "残りを導入"
+            };
+            let id_click = id.to_owned();
+            Some(
+                button(theme, &format!("bundle-install-{id}"), label, true)
+                    .on_click(cx.listener(move |this, _, _, cx| this.install_bundle(&id_click, cx)))
+                    .into_any_element(),
+            )
+        }
+    }
+
+    /// A uniform 2-row bundle item inside the bundles card, with optional inline breakdown.
+    fn bundle_item(
+        &self,
+        bundle: &Bundle,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = bundle.id.clone();
+        let st = bundle_standing(bundle, &self.catalog, &self.shelf);
+        let (installed, total_entries) = bundle_installed_count(bundle, &self.catalog, &self.shelf);
+        let missing_nodes = self.bundle_missing_nodes(bundle);
+        let node_job = self
+            .bundles
+            .node_install
+            .as_ref()
+            .filter(|job| job.bundle_id == id);
+        let busy = self.bundle_is_busy(bundle);
+        let fully_installed = st == Standing::Installed && missing_nodes.is_empty();
+
+        let meta = if let Some(job) = node_job {
+            format!("ノード導入中・{}", job.stage_label)
+        } else if busy {
+            format!("取得中 ({installed}/{total_entries})")
+        } else {
+            bundle_meta(
+                st,
+                installed,
+                total_entries,
+                bundle_total_size(bundle, &self.catalog),
+                bundle_to_come(bundle, &self.catalog, &self.shelf),
+                missing_nodes.len(),
+            )
+        };
+
+        let fresh = st == Standing::Absent && missing_nodes.len() == bundle.nodes.len();
+        let action = Self::bundle_action_button(&id, busy, fully_installed, fresh, theme, cx);
+
+        let expanded = self.bundles.expanded.contains(&id);
+        let id_toggle = id.clone();
+        let toggle = quiet_button(
+            theme,
+            &format!("bundle-toggle-{id}"),
+            if expanded { "閉じる" } else { "内訳" },
+            true,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.bundles.expanded.remove(&id_toggle) {
+                this.bundles.expanded.insert(id_toggle.clone());
+            }
+            cx.notify();
+        }));
+
+        let breakdown = expanded.then(|| self.bundle_breakdown(bundle, theme));
+        let err = self
+            .bundles
+            .trouble
+            .get(&id)
+            .map(|msg| trouble(theme, &format!("bundle-{id}"), msg.clone()));
+
+        div()
+            .id(SharedString::from(format!("bundle-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("bundle-{id}")
+            })
+            .role(Role::Group)
+            .aria_label(format!("{}: {meta}", bundle.name))
+            .flex()
+            .flex_col()
+            .gap(SP_1)
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(FS_BODY)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(relative(1.4))
+                            .child(text(bundle.name.clone())),
+                    )
+                    .child(row().children(action).child(toggle)),
+            )
+            .child(
+                div()
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("bundle-detail-{id}")
+                    })
+                    .text_size(FS_SM)
+                    .font_features(tabular())
+                    .line_height(relative(1.5))
+                    .text_color(theme.muted)
+                    .child(text(meta)),
+            )
+            .children(err)
+            .children(breakdown)
+    }
+
+    /// Inline breakdown panel showing the models/tools/ControlNets and custom nodes in `bundle`.
+    fn bundle_breakdown(&self, bundle: &Bundle, theme: &super::Theme) -> impl IntoElement + use<> {
+        let layout = self.layout();
+        let kept = install::marks(&layout);
+        let entry_rows: Vec<_> = bundle
+            .entries
+            .iter()
+            .filter_map(|id| self.catalog.entry(id))
+            .map(|entry| {
+                let st = standing(entry, &self.shelf);
+                let state = self.queue.state(entry.id, st);
+                let size = amount(total(&self.catalog, entry));
+                row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(FS_SM)
+                            .text_color(theme.on_surface)
+                            .child(text(entry.name.to_owned())),
+                    )
+                    .child(
+                        div()
+                            .text_size(FS_SM)
+                            .font_features(tabular())
+                            .text_color(theme.muted)
+                            .child(text(format!("{state}・{size}"))),
+                    )
+            })
+            .collect();
+
+        let node_rows: Vec<_> = bundle
+            .nodes
+            .iter()
+            .map(|node_id| {
+                let status = match optional_node(node_id) {
+                    None => "未対応",
+                    Some(opt) if opt.unavailable.is_some() => "導入不可",
+                    Some(_) if optional_node_installed(&layout, node_id, &kept) => "導入済み",
+                    Some(_) => "未導入",
+                };
+                row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(FS_SM)
+                            .text_color(theme.on_surface)
+                            .child(text(format!("ノード: {node_id}"))),
+                    )
+                    .child(
+                        div()
+                            .text_size(FS_SM)
+                            .text_color(theme.muted)
+                            .child(text(status)),
+                    )
+            })
+            .collect();
+
+        div()
+            .id(SharedString::from(format!(
+                "bundle-breakdown-{}",
+                bundle.id
+            )))
+            .debug_selector({
+                let id = bundle.id.clone();
+                move || format!("bundle-breakdown-{id}")
+            })
+            .flex()
+            .flex_col()
+            .gap(SP_1)
+            .mt(SP_1)
+            .p(SP_3)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(RADIUS_SM)
+            .bg(theme.surface)
+            .when(!bundle.summary.is_empty(), |panel| {
+                panel.child(note(theme, bundle.summary.clone()))
+            })
+            .children(entry_rows)
+            .children(node_rows)
+            .child(note(
+                theme,
+                "個別の再取得や削除は下のモデル・道具カードから行えます。",
+            ))
+    }
+
+    /// The `ControlNet` section under its heading, filtered by `self.model_filter`.
+    fn controlnets_section(
+        &self,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let controlnets: Vec<Entry<'_>> = self
+            .catalog
+            .controlnets
+            .iter()
+            .map(Entry::from)
+            .filter(|entry| matches_filter(self.model_filter, standing(*entry, &self.shelf)))
+            .collect();
+        (!controlnets.is_empty()).then(|| {
+            let items = self.divided_items(controlnets, theme, cx);
+            section(theme, "controlnets", "ControlNet")
+                .child(card(theme, "card-controlnets", "ControlNet").children(items))
+        })
     }
 
     /// The tools section under its heading, filtered by `self.model_filter`.

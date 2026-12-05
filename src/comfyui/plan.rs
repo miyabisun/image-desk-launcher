@@ -16,7 +16,7 @@ use std::{
 use image_desk_catalog::{Role, folders};
 use image_desk_paths::System;
 
-use super::pins::{Archive, Origin, PINS, Pins, Uv, sha256};
+use super::pins::{Archive, OptionalNode, Origin, PINS, Pins, Uv, optional_node, sha256};
 pub use crate::child::{Launch, Run};
 
 /// The folders and files of the desk in the install folder.
@@ -285,6 +285,97 @@ pub fn plan_of(layout: &Layout, pins: &Pins) -> Plan {
     let mut stages = fetched(layout, pins);
     stages.extend(environment(layout, pins));
     Plan { stages }
+}
+
+/// Builds an install plan for the requested optional custom nodes (`node_ids`) into `layout`.
+///
+/// # Errors
+///
+/// Tells when a requested node is unknown or unavailable on Windows (e.g. missing binary wheels),
+/// without affecting any other node's lock.
+pub fn optional_nodes_plan(layout: &Layout, node_ids: &[&str]) -> Result<Plan, String> {
+    let mut resolved: Vec<&'static OptionalNode> = Vec::with_capacity(node_ids.len());
+    for id in node_ids {
+        let Some(opt) = optional_node(id) else {
+            return Err(format!(
+                "カスタムノード「{id}」はこのバージョンのランチャーでは導入に対応していません"
+            ));
+        };
+        if let Some(reason) = opt.unavailable {
+            return Err(format!("カスタムノード「{id}」を導入できません: {reason}"));
+        }
+        if !resolved.iter().any(|seen| seen.node.name == opt.node.name) {
+            resolved.push(opt);
+        }
+    }
+    let python = layout.python().into_os_string();
+    let mut stages = Vec::new();
+    for opt in resolved {
+        let into = layout.custom_node(opt.node.name);
+        let (label, pin, work) = match opt.node.origin {
+            Origin::Fetched(archive) => (
+                format!("{} の取得", opt.node.name),
+                format!("{} {}", opt.node.name, pinned(&archive)),
+                Work::Unpack {
+                    archive,
+                    pick: Pick::Tree,
+                    into: into.clone(),
+                },
+            ),
+            Origin::Carried(files) => (
+                format!("{} の配置", opt.node.name),
+                format!(
+                    "{} carried sha256:{}",
+                    opt.node.name,
+                    opt.node.origin.checksum()
+                ),
+                Work::Write {
+                    files: files
+                        .iter()
+                        .map(|file| (into.join(file.name), file.text))
+                        .collect(),
+                },
+            ),
+        };
+        stages.push(Stage {
+            id: opt.node.name,
+            label,
+            pin,
+            after: &[],
+            clears: Some(into),
+            work,
+        });
+        if let Some(lock) = opt.packages_lock {
+            let lock_path = layout.downloads().join(opt.lock_file_name);
+            let mut args = words(["pip", "install", "--python"]);
+            args.push(python.clone());
+            args.extend(words(["--require-hashes", "--no-deps"]));
+            args.push("-r".into());
+            args.push(lock_path.clone().into_os_string());
+            stages.push(Stage {
+                id: opt.packages_stage_id,
+                label: format!("{} が使うパッケージの導入", opt.node.name),
+                pin: format!("{} packages lock sha256:{}", opt.node.name, sha256(lock)),
+                after: &[],
+                clears: None,
+                work: Work::Uv {
+                    args,
+                    files: vec![(lock_path, lock)],
+                },
+            });
+        }
+    }
+    Ok(Plan { stages })
+}
+
+/// Whether optional custom node `id` is installed in `layout` according to its stage marks.
+#[must_use]
+pub fn optional_node_installed(
+    layout: &Layout,
+    id: &str,
+    kept: impl Fn(&str) -> Option<String>,
+) -> bool {
+    optional_nodes_plan(layout, &[id]).is_ok_and(|plan| plan.pending(kept).is_empty())
 }
 
 /// The stages that fetch and unpack: uv, ComfyUI and its custom nodes.
@@ -749,10 +840,13 @@ mod tests {
         }
         ours.push(crate::update::swap::STAGED.to_owned());
         assert!(ours.len() > 10, "{ours:?}");
+        let clashes = |a: &str, b: &str| {
+            a == b || a.starts_with(&format!("{b}.")) || a.starts_with(&format!("{b}-"))
+        };
         for server in image_desk_paths::in_state::ALL {
             for name in &ours {
                 assert!(
-                    !name.starts_with(server) && !server.starts_with(name.as_str()),
+                    !clashes(name, server) && !clashes(server, name),
                     "{name} and the server's {server}"
                 );
             }
@@ -1290,5 +1384,64 @@ mod tests {
             parsed["image-desk"]["base_path"].as_str(),
             Some(odd.join("models").display().to_string().as_str())
         );
+        // New pose / 3D model folders are automatically emitted from Role::ALL.
+        for folder in [
+            "controlnet",
+            "sam3d_body",
+            "vggt",
+            "trellis2",
+            "hunyuan3d",
+            "unirig",
+            "make_it_animatable",
+        ] {
+            assert_eq!(
+                entry[folder].as_str(),
+                Some(folder),
+                "extra_model_paths.yaml should include {folder}"
+            );
+        }
+    }
+
+    #[test]
+    fn optional_nodes_plan_builds_isolated_stages_and_rejects_unknown_nodes() {
+        let layout = linux();
+        // Default ComfyUI plan does not bundle optional 3D nodes.
+        let default_plan = plan(&layout);
+        let default_ids = ids(&default_plan);
+        assert!(!default_ids.contains(&"ComfyUI-SAM3DBody"));
+        assert!(!default_ids.contains(&"ComfyUI-OrbitX2V"));
+
+        // Optional plan for a node with requirements has unpack + uv package stages.
+        let opt = optional_nodes_plan(
+            &layout,
+            &[
+                "ComfyUI-SAM3DBody",
+                "ComfyUI_Make-It-Animatable",
+                "ComfyUI-SAM3DBody",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            ids(&opt),
+            [
+                "ComfyUI-SAM3DBody",
+                "packages-ComfyUI-SAM3DBody",
+                "ComfyUI_Make-It-Animatable"
+            ]
+        );
+        assert!(!optional_node_installed(
+            &layout,
+            "ComfyUI-SAM3DBody",
+            |_| None
+        ));
+        assert!(optional_node_installed(
+            &layout,
+            "ComfyUI-SAM3DBody",
+            done(&opt)
+        ));
+
+        // Unknown node fails cleanly with an explicit reason.
+        let err = optional_nodes_plan(&layout, &["ComfyUI-NoSuchNode"]).unwrap_err();
+        assert!(err.contains("ComfyUI-NoSuchNode"), "{err}");
     }
 }

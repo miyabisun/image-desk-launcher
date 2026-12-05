@@ -260,6 +260,54 @@ pub fn model_size_meta(standing: Standing, total: u64, to_come: u64) -> String {
     }
 }
 
+/// Formats a bundle's idle status and deduplicated tabular size metadata.
+#[must_use]
+pub fn bundle_meta(
+    standing: Standing,
+    installed: usize,
+    total_entries: usize,
+    total_bytes: u64,
+    to_come_bytes: u64,
+    missing_nodes: usize,
+) -> String {
+    match standing {
+        Standing::Installed if missing_nodes == 0 => {
+            format!("導入済み・合計 {}", amount(total_bytes))
+        }
+        Standing::Installed => {
+            format!(
+                "一部導入（ノード未導入 {missing_nodes} 件）・合計 {}",
+                amount(total_bytes)
+            )
+        }
+        Standing::Partly => {
+            if to_come_bytes > 0 {
+                format!(
+                    "一部導入 ({installed}/{total_entries})・合計 {}（残り {}）",
+                    amount(total_bytes),
+                    amount(to_come_bytes)
+                )
+            } else {
+                format!(
+                    "一部導入 ({installed}/{total_entries})・合計 {}",
+                    amount(total_bytes)
+                )
+            }
+        }
+        Standing::Absent => {
+            if to_come_bytes < total_bytes {
+                format!(
+                    "未導入・合計 {}（残り {}）",
+                    amount(total_bytes),
+                    amount(to_come_bytes)
+                )
+            } else {
+                format!("未導入・合計 {}", amount(total_bytes))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use semver::Version;
@@ -517,6 +565,37 @@ mod tests {
         assert!(
             show_update_banner(&updater, Tab::Home),
             "shown while update is active"
+        );
+    }
+
+    #[test]
+    fn bundle_meta_formats_status_and_sizes_without_duplication() {
+        let total = 7_500_000_000;
+        let rem = 2_500_000_000;
+        assert_eq!(
+            bundle_meta(Standing::Absent, 0, 3, total, total, 0),
+            "未導入・合計 7.50 GB",
+            "absent with no shared files"
+        );
+        assert_eq!(
+            bundle_meta(Standing::Absent, 0, 3, total, rem, 0),
+            "未導入・合計 7.50 GB（残り 2.50 GB）",
+            "absent with shared files already present"
+        );
+        assert_eq!(
+            bundle_meta(Standing::Partly, 2, 4, total, rem, 0),
+            "一部導入 (2/4)・合計 7.50 GB（残り 2.50 GB）",
+            "partly installed"
+        );
+        assert_eq!(
+            bundle_meta(Standing::Installed, 3, 3, total, 0, 0),
+            "導入済み・合計 7.50 GB",
+            "fully installed"
+        );
+        assert_eq!(
+            bundle_meta(Standing::Installed, 1, 1, total, 0, 2),
+            "一部導入（ノード未導入 2 件）・合計 7.50 GB",
+            "models present but optional nodes missing"
         );
     }
 }

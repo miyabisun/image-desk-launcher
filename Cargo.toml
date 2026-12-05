@@ -18,12 +18,12 @@ gpui = { package = "gpui-pre", version = "=0.3.11" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["wayland", "x11"] }
 # The crates the launcher shares with the image-desk server, all four from one commit of its
 # repository, raised together.
-image-desk-catalog = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "f69ecb036dbf916d0deedc27c83d20c04225d7f8" }
+image-desk-catalog = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "6718285a7b06007782b55cbfa68cec8f117c827f" }
 # The server's settings file, into which the launcher writes what it keeps for the server.
-image-desk-config = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "f69ecb036dbf916d0deedc27c83d20c04225d7f8" }
+image-desk-config = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "6718285a7b06007782b55cbfa68cec8f117c827f" }
 # The files of image-desk's own custom nodes, which the launcher writes into ComfyUI.
-image-desk-nodes = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "f69ecb036dbf916d0deedc27c83d20c04225d7f8" }
-image-desk-paths = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "f69ecb036dbf916d0deedc27c83d20c04225d7f8" }
+image-desk-nodes = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "6718285a7b06007782b55cbfa68cec8f117c827f" }
+image-desk-paths = { git = "https://github.com/miyabi-sunny-side/image-desk", rev = "6718285a7b06007782b55cbfa68cec8f117c827f" }
 # What the threads that install and run ComfyUI tell the window.
 async-channel = "2.5.0"
 # The archives of uv (a zip on Windows, a gzipped tar elsewhere), ComfyUI and its custom nodes.

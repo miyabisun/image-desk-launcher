@@ -1366,7 +1366,7 @@ fn the_tools_of_the_catalog_are_offered_after_the_models_each_with_what_it_does(
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     models_view(vcx);
-    let heading = "道具（2 倍化・背景の切り抜き）";
+    let heading = "道具（2 倍化・切り抜き・3D）";
     for name in [
         heading,
         "Kandinsky ImageSR 2.0（2 倍化）",
@@ -3520,4 +3520,191 @@ fn model_filter_shows_matching_items_and_resets_from_empty_state(cx: &mut TestAp
     click(vcx, "filter-not-installed");
     assert!(bounds(vcx, &format!("model-{TURBO}")).is_none());
     assert!(bounds(vcx, &format!("model-{AESTHETIC}")).is_some());
+}
+
+const BUNDLE_CATALOG_YAML: &str = r"
+files:
+  controlnet/union.safetensors:
+    url: https://example.com/union.safetensors
+    sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    size: 2500000000
+    role: controlnet
+  controlnet/openpose.safetensors:
+    url: https://example.com/openpose.safetensors
+    sha256: 1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    size: 1500000000
+    role: controlnet
+  sam3d_body/sam_3d_body.safetensors:
+    url: https://example.com/sam_3d_body.safetensors
+    sha256: 2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    size: 2800000000
+    role: model
+controlnets:
+  - id: sdxl-union
+    family: sdxl
+    name: SDXL Union ProMax
+    kind:
+      type: union
+      types: [openpose, depth]
+    files:
+      - path: controlnet/union.safetensors
+  - id: noobai-openpose
+    family: sdxl
+    name: NoobAI OpenPose
+    kind:
+      type: single
+      mode: openpose
+    files:
+      - path: controlnet/openpose.safetensors
+tools:
+  - id: sam-3d-body
+    kind: sam-3d-body
+    name: SAM 3D Body
+    files:
+      - path: sam3d_body/sam_3d_body.safetensors
+bundles:
+  - id: illustrious-pose
+    name: Illustrious ポーズ制御セット
+    summary: SDXL 向け ControlNet 一式
+    entries: [sdxl-union, noobai-openpose]
+  - id: pose-extract-3d
+    name: 3D ポーズ抽出セット
+    summary: 1 枚絵から 3D 骨格を抽出
+    entries: [sam-3d-body]
+    nodes: [ComfyUI-SAM3DBody]
+";
+
+fn write_bundle_catalog(places: &Places) {
+    let path = places.settings.parent().unwrap().join("catalog.yaml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, BUNDLE_CATALOG_YAML).unwrap();
+}
+
+#[gpui::test]
+fn bundles_card_shows_states_breakdown_and_narrow_layout(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    write_bundle_catalog(&places);
+    let fake = Rc::new(Fake {
+        free: Some(20_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
+
+    // Bundles card sits below catalog card and shows absent state.
+    let catalog_box = bounds(vcx, "catalog-card").unwrap();
+    let bundles_box = bounds(vcx, "card-bundles").unwrap();
+    assert!(
+        catalog_box.bottom() <= bundles_box.top(),
+        "bundles card below catalog card"
+    );
+    assert!(shows(vcx, "機能セット"), "bundles heading");
+    assert!(shows(vcx, "Illustrious ポーズ制御セット"), "pose bundle");
+    assert!(
+        said_of(vcx, "未導入・合計 4.00 GB"),
+        "absent bundle size without duplication"
+    );
+    assert!(
+        bounds(vcx, "button-bundle-install-illustrious-pose").is_some(),
+        "install button shown"
+    );
+
+    // Toggle breakdown panel.
+    assert!(bounds(vcx, "bundle-breakdown-illustrious-pose").is_none());
+    click(vcx, "button-bundle-toggle-illustrious-pose");
+    assert!(bounds(vcx, "bundle-breakdown-illustrious-pose").is_some());
+    assert!(shows(vcx, "SDXL 向け ControlNet 一式"));
+    click(vcx, "button-bundle-toggle-illustrious-pose");
+    assert!(bounds(vcx, "bundle-breakdown-illustrious-pose").is_none());
+
+    // Partial install: one entry checked -> button becomes 残りを導入 and status shows (1/2).
+    let cat = image_desk_catalog::parse(BUNDLE_CATALOG_YAML).unwrap();
+    fetched_already_of(&models_of(&places), &cat, "sdxl-union");
+    click(vcx, "button-reload-catalog");
+    assert!(
+        said_of(vcx, "一部導入 (1/2)・合計 4.00 GB（残り 1.50 GB）"),
+        "partly installed bundle status"
+    );
+    assert!(shows(vcx, "残りを導入"));
+
+    // Fully installed: second entry also checked -> no install button, shows 導入済み.
+    fetched_already_of(&models_of(&places), &cat, "noobai-openpose");
+    click(vcx, "button-reload-catalog");
+    assert!(
+        said_of(vcx, "導入済み・合計 4.00 GB"),
+        "fully installed bundle status"
+    );
+    assert!(
+        bounds(vcx, "button-bundle-install-illustrious-pose").is_none(),
+        "no install button when installed"
+    );
+
+    // Narrowest window (360x300): bundle card and controls stay within 16px margins.
+    vcx.simulate_resize(size(px(360.), px(300.)));
+    vcx.run_until_parked();
+    let card_at = bounds(vcx, "card-bundles").unwrap();
+    assert!(
+        card_at.origin.x >= px(16.) && card_at.right() <= px(360. - 16.),
+        "bundles card fits 360px width: {card_at:?}"
+    );
+}
+
+#[gpui::test]
+fn bundle_install_refuses_when_free_space_is_insufficient(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    write_bundle_catalog(&places);
+    let fake = Rc::new(Fake {
+        free: Some(1_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
+
+    click(vcx, "button-bundle-install-illustrious-pose");
+    assert!(
+        bounds(vcx, "trouble-bundle-illustrious-pose").is_some(),
+        "low disk trouble shown"
+    );
+    assert!(
+        fake.fetches.borrow().is_empty(),
+        "nothing queued when disk is full"
+    );
+}
+
+#[gpui::test]
+fn bundle_install_runs_optional_nodes_first_then_queues_models(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    write_bundle_catalog(&places);
+    let fake = Rc::new(Fake {
+        free: Some(20_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
+
+    // Clicking install on a bundle with missing optional node runs machine.install first.
+    click(vcx, "button-bundle-install-pose-extract-3d");
+    assert_eq!(
+        fake.installs.borrow().len(),
+        1,
+        "optional node plan started"
+    );
+    assert!(
+        fake.fetches.borrow().is_empty(),
+        "model fetch waits for node install"
+    );
+    assert!(
+        bounds(vcx, "button-bundle-stop-pose-extract-3d").is_some(),
+        "stop button shown while installing nodes"
+    );
+
+    // Once optional node install finishes, model entry is queued automatically.
+    let tell = fake.tell.borrow().clone().unwrap();
+    tell(crate::comfyui::phase::Event::InstallEnded(Outcome::Done));
+    vcx.run_until_parked();
+    assert_eq!(fake.fetches.borrow().len(), 1, "model queued after nodes");
+    assert_eq!(fake.fetches.borrow()[0].id, "sam-3d-body");
 }

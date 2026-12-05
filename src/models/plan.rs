@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use image_desk_catalog::{Catalog, Entry, Role};
+use image_desk_catalog::{Bundle, Catalog, Entry, Role};
 
 use super::shelf::{Held, Shelf};
 use crate::fetch::Pin;
@@ -159,6 +159,94 @@ pub fn removal(catalog: &Catalog, removing: &[Entry<'_>], shelf: &Shelf, busy: &
         }
     }
     removal
+}
+
+/// How `bundle` stands in `shelf`: `Installed` when all entries are installed, `Absent` when
+/// every entry is absent, and `Partly` otherwise.
+#[must_use]
+pub fn bundle_standing(bundle: &Bundle, catalog: &Catalog, shelf: &Shelf) -> Standing {
+    let entries: Vec<Entry<'_>> = bundle
+        .entries
+        .iter()
+        .filter_map(|id| catalog.entry(id))
+        .collect();
+    if entries.is_empty() {
+        return Standing::Absent;
+    }
+    let mut installed = 0usize;
+    let mut absent = 0usize;
+    for entry in &entries {
+        match standing(*entry, shelf) {
+            Standing::Installed => installed += 1,
+            Standing::Absent => absent += 1,
+            Standing::Partly => {}
+        }
+    }
+    if installed == entries.len() {
+        Standing::Installed
+    } else if absent == entries.len() {
+        Standing::Absent
+    } else {
+        Standing::Partly
+    }
+}
+
+/// Returns `(installed_count, total_count)` of entries in `bundle`.
+#[must_use]
+pub fn bundle_installed_count(bundle: &Bundle, catalog: &Catalog, shelf: &Shelf) -> (usize, usize) {
+    let entries: Vec<Entry<'_>> = bundle
+        .entries
+        .iter()
+        .filter_map(|id| catalog.entry(id))
+        .collect();
+    let installed = entries
+        .iter()
+        .filter(|entry| standing(**entry, shelf) == Standing::Installed)
+        .count();
+    (installed, entries.len())
+}
+
+/// Total size in bytes of all unique files referenced by `bundle`, deduplicating files shared
+/// across entries.
+#[must_use]
+pub fn bundle_total_size(bundle: &Bundle, catalog: &Catalog) -> u64 {
+    let paths: BTreeSet<&str> = bundle
+        .entries
+        .iter()
+        .filter_map(|id| catalog.entry(id))
+        .flat_map(|entry| entry.files.iter().map(|used| used.path.as_str()))
+        .collect();
+    paths
+        .into_iter()
+        .filter_map(|path| catalog.file(path).map(|file| file.size))
+        .sum()
+}
+
+/// Remaining bytes to download for `bundle`, deduplicating shared files and subtracting already
+/// checked or partial files.
+#[must_use]
+pub fn bundle_to_come(bundle: &Bundle, catalog: &Catalog, shelf: &Shelf) -> u64 {
+    let entries = bundle.entries.iter().filter_map(|id| catalog.entry(id));
+    to_come(catalog, entries, shelf)
+}
+
+/// Entry IDs in `bundle` that are not yet `Standing::Installed`, in bundle order.
+#[must_use]
+pub fn bundle_missing_entries<'a>(
+    bundle: &'a Bundle,
+    catalog: &Catalog,
+    shelf: &Shelf,
+) -> Vec<&'a str> {
+    bundle
+        .entries
+        .iter()
+        .filter(|id| {
+            catalog
+                .entry(id)
+                .is_some_and(|entry| standing(entry, shelf) != Standing::Installed)
+        })
+        .map(String::as_str)
+        .collect()
 }
 
 #[cfg(test)]
@@ -533,5 +621,51 @@ mod tests {
         let after = shelf(&checked(&[TURBO, TE, VAE, TAE]), &[]);
         let removal = super::removal(&catalog, &[model(&catalog, "turbo")], &after, &[]);
         assert_eq!(paths(&removal.gone), [TURBO, TE, VAE, TAE]);
+    }
+
+    #[test]
+    fn bundle_plan_deduplicates_shared_files_and_tracks_standing() {
+        let catalog = catalog();
+        let bundle = Bundle {
+            id: "anima-set".to_owned(),
+            name: "Anima セット".to_owned(),
+            summary: String::new(),
+            entries: vec!["turbo".to_owned(), "fine".to_owned(), "styled".to_owned()],
+            nodes: Vec::new(),
+        };
+        // Shared files: TE (100), VAE (30), TAE (5), TURBO (400) shared by turbo & styled,
+        // FINE (400), LORA (50) => 400 + 400 + 50 + 100 + 30 + 5 = 985
+        assert_eq!(bundle_total_size(&bundle, &catalog), 985);
+        let empty = Shelf::default();
+        assert_eq!(bundle_standing(&bundle, &catalog, &empty), Standing::Absent);
+        assert_eq!(bundle_installed_count(&bundle, &catalog, &empty), (0, 3));
+        assert_eq!(bundle_to_come(&bundle, &catalog, &empty), 985);
+        assert_eq!(
+            bundle_missing_entries(&bundle, &catalog, &empty),
+            vec!["turbo", "fine", "styled"]
+        );
+
+        // Only turbo is installed => Partly (1/3), remaining is FINE (400) + LORA (50) = 450
+        let one = shelf(&checked(&[TURBO, TE, VAE, TAE]), &["turbo"]);
+        assert_eq!(bundle_standing(&bundle, &catalog, &one), Standing::Partly);
+        assert_eq!(bundle_installed_count(&bundle, &catalog, &one), (1, 3));
+        assert_eq!(bundle_to_come(&bundle, &catalog, &one), 450);
+        assert_eq!(
+            bundle_missing_entries(&bundle, &catalog, &one),
+            vec!["fine", "styled"]
+        );
+
+        // All installed => Installed (3/3), remaining = 0, missing = []
+        let all = shelf(
+            &checked(&[TURBO, FINE, LORA, TE, VAE, TAE]),
+            &["turbo", "fine", "styled"],
+        );
+        assert_eq!(
+            bundle_standing(&bundle, &catalog, &all),
+            Standing::Installed
+        );
+        assert_eq!(bundle_installed_count(&bundle, &catalog, &all), (3, 3));
+        assert_eq!(bundle_to_come(&bundle, &catalog, &all), 0);
+        assert!(bundle_missing_entries(&bundle, &catalog, &all).is_empty());
     }
 }

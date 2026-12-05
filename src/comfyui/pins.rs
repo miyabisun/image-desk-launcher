@@ -242,6 +242,145 @@ const NODES: [Node; 4] = [
     },
 ];
 
+/// An optional custom node installed on demand when a user installs a bundle that needs it.
+/// Kept out of the default ComfyUI install so users who do not use 3D features stay lightweight
+/// and isolated from optional dependencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionalNode {
+    pub node: Node,
+    /// Stage id used for the optional package installation mark.
+    pub packages_stage_id: &'static str,
+    /// File name written under `downloads/` while running `uv pip install`.
+    pub lock_file_name: &'static str,
+    /// Hash-locked requirements compatible with `PINS.torch_lock`, or `None` when the node needs
+    /// no extra packages.
+    pub packages_lock: Option<&'static str>,
+    /// Explicit reason when Windows binary wheels are unavailable; `None` when installable.
+    pub unavailable: Option<&'static str>,
+}
+
+/// Optional 3D / pose custom nodes, pinned by commit archive SHA-256 and hash-locked packages.
+pub const OPTIONAL_NODES: [OptionalNode; 6] = [
+    OptionalNode {
+        node: Node {
+            name: "ComfyUI-SAM3DBody",
+            origin: Origin::Fetched(Archive {
+                url: "https://github.com/PozzettiAndrea/ComfyUI-SAM3DBody/archive/6800ef98f25e407f46ad06e5ab8bb5c62e8cec8e.zip",
+                sha256: "67bd7923957417fbcc6a13269c331e6b8ac359999ab6ddca7d92ee8ad0fbcf6e",
+                size: 14_248_057,
+                kind: Kind::Zip,
+            }),
+            requirements: true,
+        },
+        packages_stage_id: "packages-ComfyUI-SAM3DBody",
+        lock_file_name: "optional-ComfyUI-SAM3DBody.txt",
+        packages_lock: Some(include_str!("../../locks/optional/ComfyUI-SAM3DBody.txt")),
+        unavailable: None,
+    },
+    OptionalNode {
+        node: Node {
+            name: "ComfyUI-OrbitX2V",
+            origin: Origin::Fetched(Archive {
+                url: "https://github.com/OrientLuna/ComfyUI-OrbitX2V/archive/db90cf62ea7555850404285af5f97d8863bd66ad.zip",
+                sha256: "497d420327de098a9e87ff26b5e84352e4a156a374bfa93fda16e50901d71aef",
+                size: 28_971,
+                kind: Kind::Zip,
+            }),
+            requirements: true,
+        },
+        packages_stage_id: "packages-ComfyUI-OrbitX2V",
+        lock_file_name: "optional-ComfyUI-OrbitX2V.txt",
+        packages_lock: Some(include_str!("../../locks/optional/ComfyUI-OrbitX2V.txt")),
+        unavailable: None,
+    },
+    OptionalNode {
+        node: Node {
+            name: "ComfyUI-TRELLIS2",
+            origin: Origin::Fetched(Archive {
+                url: "https://github.com/PozzettiAndrea/ComfyUI-TRELLIS2/archive/3e696f2cf174dba141c9efce0205e9a2d87e908a.zip",
+                sha256: "06a4e4e86e8c437da31a07cc6ec98765bd80a448111ba67edd929b470ab2fbc2",
+                size: 23_542_999,
+                kind: Kind::Zip,
+            }),
+            requirements: true,
+        },
+        packages_stage_id: "packages-ComfyUI-TRELLIS2",
+        lock_file_name: "optional-ComfyUI-TRELLIS2.txt",
+        packages_lock: Some(include_str!("../../locks/optional/ComfyUI-TRELLIS2.txt")),
+        unavailable: None,
+    },
+    OptionalNode {
+        node: Node {
+            name: "ComfyUI-Hunyuan3DWrapper",
+            origin: Origin::Fetched(Archive {
+                url: "https://github.com/kijai/ComfyUI-Hunyuan3DWrapper/archive/2609efa38f6a98292476f714839b7c1e5f9b699a.zip",
+                sha256: "ce0fb736e27e2d77f646a95cd9970e7ff9d3256507d83f443e70a062adb0b9db",
+                size: 6_739_999,
+                kind: Kind::Zip,
+            }),
+            requirements: true,
+        },
+        packages_stage_id: "packages-ComfyUI-Hunyuan3DWrapper",
+        lock_file_name: "optional-ComfyUI-Hunyuan3DWrapper.txt",
+        packages_lock: Some(include_str!(
+            "../../locks/optional/ComfyUI-Hunyuan3DWrapper.txt"
+        )),
+        unavailable: None,
+    },
+    OptionalNode {
+        node: Node {
+            name: "ComfyUI-UniRig",
+            origin: Origin::Fetched(Archive {
+                url: "https://github.com/PozzettiAndrea/ComfyUI-UniRig/archive/69ee59dc459d2da7cb0291930c1f944886c31d7c.zip",
+                sha256: "66bfd0f8ee417eca6fb6685baafa0fb3c3796f14892e6536e6912c9d05dc3fe3",
+                size: 28_997_346,
+                kind: Kind::Zip,
+            }),
+            requirements: true,
+        },
+        packages_stage_id: "packages-ComfyUI-UniRig",
+        lock_file_name: "optional-ComfyUI-UniRig.txt",
+        packages_lock: Some(include_str!("../../locks/optional/ComfyUI-UniRig.txt")),
+        unavailable: None,
+    },
+    OptionalNode {
+        node: Node {
+            name: "ComfyUI_Make-It-Animatable",
+            origin: Origin::Fetched(Archive {
+                url: "https://github.com/speige/ComfyUI_Make-It-Animatable/archive/486409c0843b66bd548a787516f0f987effe9aa1.zip",
+                sha256: "4d4030a8c64e14276c066e82a75fe5f34ee135f1fc7f75f66da8626afea0d9c9",
+                size: 17_272,
+                kind: Kind::Zip,
+            }),
+            requirements: false,
+        },
+        packages_stage_id: "packages-ComfyUI_Make-It-Animatable",
+        lock_file_name: "optional-ComfyUI_Make-It-Animatable.txt",
+        packages_lock: None,
+        unavailable: None,
+    },
+];
+
+/// Looks up an optional custom node by its catalog node ID.
+#[must_use]
+pub fn optional_node(id: &str) -> Option<&'static OptionalNode> {
+    OPTIONAL_NODES.iter().find(|opt| opt.node.name == id)
+}
+
+/// Expected header of an optional node's lock file.
+#[must_use]
+pub fn optional_packages_lock_header(opt: &OptionalNode) -> String {
+    format!(
+        "# Optional custom node packages for {}, locked for every system with hashes\n\
+         # from {} (sha256 {})\n\
+         # agreeing with the lock of PyTorch (sha256 {})\n",
+        opt.node.name,
+        opt.node.name,
+        opt.node.lock_checksum(),
+        sha256(PINS.torch_lock),
+    )
+}
+
 /// PyPI, where every package but PyTorch's own comes from.
 pub const PYPI: &str = "https://pypi.org/simple";
 
@@ -461,5 +600,44 @@ mod tests {
             PINS.torch_names().collect::<Vec<_>>(),
             ["torch", "torchvision", "torchaudio"]
         );
+    }
+
+    #[test]
+    fn optional_nodes_are_pinned_and_hash_locked_consistently() {
+        for opt in &OPTIONAL_NODES {
+            let Origin::Fetched(archive) = opt.node.origin else {
+                panic!("optional node {} should be fetched", opt.node.name);
+            };
+            assert!(archive.url.starts_with("https://"), "{}", archive.url);
+            assert_eq!(archive.sha256.len(), 64, "{}", opt.node.name);
+            assert!(archive.size > 0, "{}", opt.node.name);
+            assert_eq!(
+                opt.packages_lock.is_some(),
+                opt.node.requirements,
+                "{}",
+                opt.node.name
+            );
+            if let Some(lock) = opt.packages_lock {
+                assert!(
+                    lock.starts_with(&optional_packages_lock_header(opt)),
+                    "optional lock header mismatch for {}",
+                    opt.node.name
+                );
+                assert!(
+                    lock.contains("--hash=sha256:"),
+                    "missing hashes in {}",
+                    opt.node.name
+                );
+                for name in PINS.torch_names() {
+                    assert!(
+                        !lock.contains(&format!("\n{name}==")),
+                        "{name} must come from torch.txt, not {}",
+                        opt.node.name
+                    );
+                }
+            }
+        }
+        assert!(optional_node("ComfyUI-SAM3DBody").is_some());
+        assert!(optional_node("unknown-node").is_none());
     }
 }

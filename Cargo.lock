@@ -2937,7 +2937,7 @@ dependencies = [
 [[package]]
 name = "image-desk-catalog"
 version = "0.1.0"
-source = "git+https://github.com/miyabi-sunny-side/image-desk?rev=f69ecb036dbf916d0deedc27c83d20c04225d7f8#f69ecb036dbf916d0deedc27c83d20c04225d7f8"
+source = "git+https://github.com/miyabi-sunny-side/image-desk?rev=6718285a7b06007782b55cbfa68cec8f117c827f#6718285a7b06007782b55cbfa68cec8f117c827f"
 dependencies = [
  "serde",
  "serde_norway",
@@ -2946,7 +2946,7 @@ dependencies = [
 [[package]]
 name = "image-desk-config"
 version = "0.1.0"
-source = "git+https://github.com/miyabi-sunny-side/image-desk?rev=f69ecb036dbf916d0deedc27c83d20c04225d7f8#f69ecb036dbf916d0deedc27c83d20c04225d7f8"
+source = "git+https://github.com/miyabi-sunny-side/image-desk?rev=6718285a7b06007782b55cbfa68cec8f117c827f#6718285a7b06007782b55cbfa68cec8f117c827f"
 dependencies = [
  "image-desk-catalog",
  "serde",
@@ -2984,12 +2984,12 @@ dependencies = [
 [[package]]
 name = "image-desk-nodes"
 version = "0.1.0"
-source = "git+https://github.com/miyabi-sunny-side/image-desk?rev=f69ecb036dbf916d0deedc27c83d20c04225d7f8#f69ecb036dbf916d0deedc27c83d20c04225d7f8"
+source = "git+https://github.com/miyabi-sunny-side/image-desk?rev=6718285a7b06007782b55cbfa68cec8f117c827f#6718285a7b06007782b55cbfa68cec8f117c827f"
 
 [[package]]
 name = "image-desk-paths"
 version = "0.1.0"
-source = "git+https://github.com/miyabi-sunny-side/image-desk?rev=f69ecb036dbf916d0deedc27c83d20c04225d7f8#f69ecb036dbf916d0deedc27c83d20c04225d7f8"
+source = "git+https://github.com/miyabi-sunny-side/image-desk?rev=6718285a7b06007782b55cbfa68cec8f117c827f#6718285a7b06007782b55cbfa68cec8f117c827f"
 
 [[package]]
 name = "image-webp"

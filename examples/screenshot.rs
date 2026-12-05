@@ -155,6 +155,16 @@ files:
     sha256: 0000000000000000000000000000000000000000000000000000000000000000
     size: 464500000
     role: model
+  controlnet/xinsir-union-promax.safetensors:
+    url: https://example.com/xinsir-union-promax.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 2513342408
+    role: controlnet
+  sam3d_body/sam_3d_body_dinov3_bf16.safetensors:
+    url: https://example.com/sam_3d_body_dinov3_bf16.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 2830737652
+    role: model
 models:
   - id: sample-sdxl
     family: sdxl
@@ -178,6 +188,28 @@ tools:
     name: BEN3
     files:
       - path: ben3/ben3.pth
+  - id: sam-3d-body
+    kind: sam-3d-body
+    name: SAM 3D Body
+    files:
+      - path: sam3d_body/sam_3d_body_dinov3_bf16.safetensors
+controlnets:
+  - id: sdxl-union-promax
+    family: sdxl
+    name: SDXL Union ProMax
+    kind: {type: union, types: [openpose, depth]}
+    files:
+      - path: controlnet/xinsir-union-promax.safetensors
+bundles:
+  - id: illustrious-pose
+    name: Illustrious ポーズ制御セット
+    summary: SDXL / Illustrious 向けの ControlNet 一式
+    entries: [sdxl-union-promax]
+  - id: pose-extract-3d
+    name: 3D ポーズ抽出セット
+    summary: 1 枚絵から 3D 人体骨格を抽出
+    entries: [sam-3d-body]
+    nodes: [ComfyUI-SAM3DBody]
 ";
 
 struct Shot {

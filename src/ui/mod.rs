@@ -234,6 +234,8 @@ pub struct Launcher {
     fetch_generation: u64,
     /// A model whose removal the user is asked about.
     removing: Option<models::Removing>,
+    /// UI and install state for catalog bundles.
+    bundles: models::BundleState,
     /// The URL field for fetching the catalog, and why the last fetch or input failed.
     catalog_field: Entity<text_input::TextInput>,
     catalog_trouble: Option<crate::fetch::Why>,
@@ -291,6 +293,9 @@ impl Launcher {
             if let Some(fetching) = this.fetching.take() {
                 fetching.kill();
             }
+            if let Some(node_stop) = this.bundles.node_stop.take() {
+                node_stop.kill();
+            }
             async {}
         });
         let theme = Theme::chosen(settings.theme, window.appearance());
@@ -343,6 +348,7 @@ impl Launcher {
             fetching: None,
             fetch_generation: 0,
             removing: None,
+            bundles: models::BundleState::default(),
             catalog_field,
             catalog_trouble: None,
             serve: crate::server::phase::Serve::default(),

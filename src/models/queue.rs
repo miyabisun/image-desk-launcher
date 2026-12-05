@@ -321,6 +321,7 @@ pub fn role_name(role: Role) -> &'static str {
         Role::Vae => "VAE",
         Role::Lora => "LoRA",
         Role::Taesd => "TAESD",
+        Role::ControlNet => "ControlNet",
     }
 }
 
