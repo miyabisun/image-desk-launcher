@@ -1,17 +1,16 @@
-//! The window's group of the models: those of the catalogs by family, and then their tools, each
-//! with how it stands in the models folder, its size and the room it takes, fetched, stopped and
-//! removed one by one;
-//! the room left on the drive; and the catalogs added to the built-in one, added by address or
-//! file and removed.
+//! The window's group of the models: the single local `catalog.yaml` fetched from the default
+//! Hugging Face URL (or a custom URL) and editable locally, followed by the models by family and
+//! the tools, each with how it stands in the models folder, its size and the room it takes,
+//! fetched, stopped and removed one by one, and the room left on the drive.
 
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
 use gpui::{
     Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use image_desk_catalog::{Entry, Family, Operation, Source};
+use image_desk_catalog::{Entry, Family, Operation};
 
 use super::{
     Launcher,
@@ -19,9 +18,10 @@ use super::{
     widgets::{button, field, group, note, progress, row, text, trouble},
 };
 use crate::{
+    fetch::Why,
     machine::Outcome,
     models::{
-        catalogs::{self, Joined, Listed, Read},
+        catalogs::{self, DEFAULT_CATALOG_URL, LocalState},
         download::{Event, Job},
         plan::{Removal, standing, to_come, total, wants},
         queue::{Asked, amount, role_name},
@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// What the window says the models are, while none is there.
-pub const MODELS_NOTE: &str = "選んだモデルのファイル一式を配布元から取得し、インストール先の models に置きます。ComfyUI が入っていなくても取得できます。";
+pub const MODELS_NOTE: &str = "カタログを取得し、選んだモデルのファイル一式を配布元から取得してインストール先の models に置きます。ComfyUI が入っていなくても取得できます。";
 
 /// What a family is called.
 fn family_name(family: Family) -> &'static str {
@@ -46,7 +46,7 @@ fn family_name(family: Family) -> &'static str {
     }
 }
 
-/// What is said above the tools of the catalogs.
+/// What is said above the tools of the catalog.
 const TOOLS_HEADING: &str = "道具（2 倍化・背景の切り抜き）";
 
 /// What a tool is said to do, after its name.
@@ -84,23 +84,6 @@ const FAMILIES: [Family; 7] = [
     Family::QwenImage21,
 ];
 
-/// An added catalog the user is asked about before it is taken out: where it is listed, the
-/// models it added, and what of their files would go and what stays.
-pub(super) struct Dropping {
-    pub index: usize,
-    pub ids: Vec<String>,
-    pub removal: Removal,
-}
-
-/// Writes the copy of a catalog of the web whole, making its folder.
-fn keep_copy(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let new = crate::fetch::part(path);
-    std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, path))
-}
-
 /// A model whose removal the user is asked about: its id, and what goes and what stays.
 pub(super) struct Removing {
     pub id: String,
@@ -113,47 +96,7 @@ impl Launcher {
         self.layout().models()
     }
 
-    /// Reads the catalogs the settings add: a file at once, an address on the web on a thread of
-    /// the machine, whose text joins them when it comes.
-    pub(super) fn read_catalogs(&mut self, cx: &mut Context<Self>) {
-        self.added.clear();
-        for entry in self.settings.catalogs.clone() {
-            self.read_catalog(entry, cx);
-        }
-        self.join_catalogs();
-    }
-
-    /// Reads the catalog of `entry`, listing it: a file at once, an address on the web on a
-    /// thread of the machine. A relative path is from the folder of the settings file, as the
-    /// server takes it.
-    fn read_catalog(&mut self, entry: String, cx: &mut Context<Self>) {
-        let listed = match Source::of(&entry, &self.settings_folder()) {
-            Source::File(path) => Listed {
-                read: catalogs::read_file(&path),
-                copy: None,
-            },
-            // one listed before by hand, which is not fetched
-            Source::Web(url) if let Err(why) = image_desk_catalog::web_checked(&url) => Listed {
-                read: Read::Failed(crate::fetch::Why {
-                    short: "https ではありません".to_owned(),
-                    full: why,
-                }),
-                copy: None,
-            },
-            Source::Web(url) => {
-                let copy = std::fs::read_to_string(self.copy_of(&url)).ok();
-                self.read_web(entry.clone(), url, cx);
-                Listed {
-                    read: Read::Reading,
-                    copy,
-                }
-            }
-        };
-        self.added.push((entry, listed));
-    }
-
-    /// The folder of the settings file, which relative paths of catalogs are from and the
-    /// copies of the catalogs of the web are kept in.
+    /// The folder of the settings file, where `catalog.yaml` is kept.
     fn settings_folder(&self) -> PathBuf {
         self.places
             .settings
@@ -162,74 +105,21 @@ impl Launcher {
             .unwrap_or_default()
     }
 
-    /// Where the copy of the catalog at `url` is kept.
-    fn copy_of(&self, url: &str) -> PathBuf {
-        catalogs::copy_of(&self.settings_folder(), url)
+    /// The local `catalog.yaml` path.
+    pub(super) fn catalog_path(&self) -> PathBuf {
+        catalogs::local_path(&self.settings_folder())
     }
 
-    /// Reads the catalog of `entry` at `url` on a thread of the machine.
-    fn read_web(&mut self, entry: String, url: String, cx: &mut Context<Self>) {
-        let copy = self.copy_of(&url);
-        let (send, read) = async_channel::bounded(1);
-        self.machine.read(
-            url,
-            Box::new(move |text| {
-                let _ = send.try_send(text);
-            }),
-        );
-        cx.spawn(async move |this, cx| {
-            if let Ok(text) = read.recv().await {
-                let _ = this.update(cx, |this, cx| {
-                    // what is listed now: it may have been taken out meanwhile
-                    let Some((_, listed)) =
-                        this.added.iter_mut().find(|(listed, _)| *listed == entry)
-                    else {
-                        return;
-                    };
-                    listed.read = match text {
-                        Ok(text) => {
-                            if catalogs::keeps(&text)
-                                && let Err(why) = keep_copy(&copy, &text)
-                            {
-                                tracing::warn!("the copy of {entry} is not kept: {why}");
-                            }
-                            Read::Text(text)
-                        }
-                        Err(why) => Read::Failed(why),
-                    };
-                    this.join_catalogs();
-                    cx.notify();
-                });
+    /// Loads the local `catalog.yaml`, refreshes the models folder view, and updates the server
+    /// settings file.
+    pub(super) fn load_local_catalog(&mut self) {
+        let path = self.catalog_path();
+        (self.catalog, self.catalog_state) = catalogs::load_local(&path);
+        if let LocalState::Failed(why) = &self.catalog_state {
+            let line = format!("== catalog {}: {}", path.display(), why.full);
+            if self.logged.insert(line.clone()) {
+                self.note_models(&[line]);
             }
-        })
-        .detach();
-    }
-
-    /// Joins the catalogs read so far to the built-in one, looks at the models folder anew,
-    /// and tells the server the catalogs listed.
-    fn join_catalogs(&mut self) {
-        let listed: Vec<Listed> = self
-            .added
-            .iter()
-            .map(|(_, listed)| listed.clone())
-            .collect();
-        (self.catalog, self.joined) = catalogs::join(&listed);
-        // why a catalog is left out or shown from its copy, in full, once
-        let lines: Vec<String> = self
-            .settings
-            .catalogs
-            .iter()
-            .zip(&self.joined)
-            .filter_map(|(entry, joined)| match joined {
-                Joined::Left(why) | Joined::Copied { why: Some(why), .. } => {
-                    Some(format!("== catalog {entry}: {}", why.full))
-                }
-                Joined::Reading | Joined::Added(_) | Joined::Copied { why: None, .. } => None,
-            })
-            .filter(|line| self.logged.insert(line.clone()))
-            .collect();
-        if !lines.is_empty() {
-            self.note_models(&lines);
         }
         self.look_at_models();
         self.tell_server();
@@ -248,24 +138,15 @@ impl Launcher {
         }
     }
 
-    /// What the launcher tells the server in its settings file: the ComfyUI it manages, the
-    /// catalogs it lists, the models folder of the install folder and the LLM of the settings.
+    /// What the launcher tells the server in its settings file: the ComfyUI it manages, the local
+    /// catalog file (when valid), the models folder of the install folder and the LLM of the
+    /// settings.
     pub(super) fn told(&self) -> server::Told {
-        let folder = self.settings_folder();
-        let catalogs: Vec<String> = self
-            .settings
-            .catalogs
-            .iter()
-            .zip(&self.joined)
-            .filter_map(|(entry, joined)| {
-                let listed = matches!(joined, Joined::Added(_) | Joined::Copied { .. });
-                let copy = match Source::of(entry, &folder) {
-                    Source::Web(url) => Some(self.copy_of(&url)).filter(|copy| copy.is_file()),
-                    Source::File(_) => None,
-                };
-                server::told(entry, listed, copy.as_deref())
-            })
-            .collect();
+        let catalogs = if self.catalog_state == LocalState::Loaded {
+            vec![self.catalog_path().display().to_string()]
+        } else {
+            Vec::new()
+        };
         server::Told {
             comfyui: format!("http://127.0.0.1:{}", self.settings.comfyui_port),
             catalogs,
@@ -301,6 +182,108 @@ impl Launcher {
         let models = self.models_folder();
         self.shelf = Shelf::look(&models, &self.catalog);
         self.free = self.machine.free(&models);
+    }
+
+    /// Fetches the catalog from the typed URL (or the default Hugging Face URL when empty).
+    /// When `catalog.yaml` already exists locally, asks for overwrite confirmation first.
+    pub(super) fn fetch_typed_catalog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.catalog_fetching {
+            return;
+        }
+        let typed = self.catalog_field.read(cx).text().to_owned();
+        let url = match catalogs::resolve_url(&typed) {
+            Ok(url) => url,
+            Err(short) => {
+                self.catalog_trouble = Some(Why {
+                    short,
+                    full: String::new(),
+                });
+                window.focus(&self.catalog_field.focus_handle(cx), cx);
+                cx.notify();
+                return;
+            }
+        };
+        self.catalog_trouble = None;
+        if self.catalog_path().exists() {
+            self.confirming_catalog = Some(url);
+            cx.notify();
+            return;
+        }
+        self.start_fetch_catalog(url, cx);
+    }
+
+    /// Downloads the catalog from `url`, validates it, saves it to `catalog.yaml`, and reloads.
+    fn start_fetch_catalog(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.catalog_fetching {
+            return;
+        }
+        self.catalog_fetching = true;
+        self.confirming_catalog = None;
+        self.catalog_trouble = None;
+        cx.notify();
+
+        let (send, read) = async_channel::bounded(1);
+        self.machine.read(
+            url.clone(),
+            Box::new(move |result| {
+                let _ = send.try_send(result);
+            }),
+        );
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = read.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.catalog_fetching = false;
+                    match result {
+                        Ok(text) => match catalogs::parse_downloaded(&text) {
+                            Ok(_) => {
+                                let path = this.catalog_path();
+                                match catalogs::save_local(&path, &text) {
+                                    Ok(()) => {
+                                        tracing::info!("catalog saved to {}", path.display());
+                                        this.catalog_trouble = None;
+                                        this.load_local_catalog();
+                                    }
+                                    Err(why) => {
+                                        this.record_catalog_trouble(&url, why);
+                                    }
+                                }
+                            }
+                            Err(why) => {
+                                this.record_catalog_trouble(&url, why);
+                            }
+                        },
+                        Err(why) => {
+                            let why = Why {
+                                short: format!("カタログを取得できませんでした。{}", why.short),
+                                full: why.full,
+                            };
+                            this.record_catalog_trouble(&url, why);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Records a catalog fetch/validation/save error and appends its details to `models.log`.
+    fn record_catalog_trouble(&mut self, url: &str, why: Why) {
+        if !why.full.is_empty() {
+            let line = format!("== catalog {url}: {}", why.full);
+            if self.logged.insert(line.clone()) {
+                self.note_models(&[line]);
+            }
+        }
+        self.catalog_trouble = Some(why);
+    }
+
+    /// Reloads the local `catalog.yaml` from disk (e.g. after manual edits).
+    fn reload_local_catalog(&mut self, cx: &mut Context<Self>) {
+        self.catalog_trouble = None;
+        self.confirming_catalog = None;
+        self.load_local_catalog();
+        cx.notify();
     }
 
     /// Asks for the model of `id`: it is fetched at once, or once those before it are, if there
@@ -399,7 +382,7 @@ impl Launcher {
                     let _ = shelf::unask(&self.models_folder(), model.id);
                     self.look_at_models();
                 }
-                // a model whose catalog was let go meanwhile is passed over
+                // a model removed from the catalog meanwhile is passed over
                 while let Some(id) = next.take() {
                     if self.catalog.entry(&id).is_some() {
                         self.begin_fetch(id, cx);
@@ -456,129 +439,6 @@ impl Launcher {
         cx.notify();
     }
 
-    /// Adds the catalog the user typed or pasted into the field.
-    pub(super) fn add_typed_catalog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.catalog_field.read(cx).text().to_owned();
-        if self.add_catalog(&typed, cx) {
-            self.catalog_field
-                .update(cx, |field, cx| field.set_text("", cx));
-        }
-        window.focus(&self.catalog_field.focus_handle(cx), cx);
-    }
-
-    /// Opens the system's file picker; the file picked is added as a catalog.
-    fn pick_catalog(&mut self, cx: &mut Context<Self>) {
-        self.picking_catalog = true;
-        cx.notify();
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("このカタログを追加".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let picked = picked.await;
-            let _ = this.update(cx, |this, cx| {
-                this.picking_catalog = false;
-                match picked {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            this.add_catalog(&path.display().to_string(), cx);
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        this.catalog_trouble =
-                            Some(format!("ファイルを選ぶ画面を開けませんでした: {error:#}"));
-                    }
-                    Ok(Ok(None)) | Err(_) => {}
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Adds the catalog `text` names, keeps it and reads it: whether it was taken.
-    fn add_catalog(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        match catalogs::entry(text, &self.settings.catalogs) {
-            Err(why) => {
-                self.catalog_trouble = Some(why);
-                cx.notify();
-                false
-            }
-            Ok(entry) => {
-                tracing::info!("catalog {entry} added");
-                self.catalog_trouble = None;
-                self.settings.catalogs.push(entry.clone());
-                self.keep();
-                self.read_catalog(entry, cx);
-                self.join_catalogs();
-                cx.notify();
-                true
-            }
-        }
-    }
-
-    /// Takes the added catalog at `index` out of the list: at once when none of the files of its
-    /// models is in the models folder, and else once the user is asked whether they go too.
-    fn remove_catalog(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.settings.catalogs.len() || !self.queue.idle() {
-            return;
-        }
-        self.look_at_models();
-        let ids: Vec<String> = self
-            .joined
-            .get(index)
-            .map(|joined| joined.ids().to_vec())
-            .unwrap_or_default();
-        let models: Vec<Entry<'_>> = ids.iter().filter_map(|id| self.catalog.entry(id)).collect();
-        let there = models.iter().any(|model| {
-            model
-                .files
-                .iter()
-                .any(|used| self.shelf.held(&used.path) != Held::Missing)
-        });
-        if there {
-            let busy = self.queue.busy_ids();
-            self.dropping = Some(Dropping {
-                index,
-                removal: crate::models::plan::removal(&self.catalog, &models, &self.shelf, &busy),
-                ids,
-            });
-        } else {
-            self.drop_catalog(index, false);
-        }
-        cx.notify();
-    }
-
-    /// Takes the added catalog at `index` out of the list and keeps the list, letting go of the
-    /// files its models alone need (`with_files`) or leaving them.
-    fn drop_catalog(&mut self, index: usize, with_files: bool) {
-        if index >= self.settings.catalogs.len() || !self.queue.idle() {
-            return;
-        }
-        let dropping = self
-            .dropping
-            .take()
-            .filter(|dropping| dropping.index == index);
-        if with_files && let Some(Dropping { ids, removal, .. }) = &dropping {
-            let paths: Vec<&str> = removal.gone.iter().map(|want| want.path.as_str()).collect();
-            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-            tracing::info!("files of the catalog removed: {paths:?}");
-            if let Err(why) = shelf::remove(&self.models_folder(), &paths, &ids) {
-                self.catalog_trouble = Some(format!("削除できませんでした: {why}"));
-            }
-        }
-        let entry = self.settings.catalogs.remove(index);
-        tracing::info!("catalog {entry} removed");
-        self.keep();
-        self.added.remove(index);
-        if let Source::Web(url) = Source::of(&entry, &self.settings_folder()) {
-            let _ = std::fs::remove_file(self.copy_of(&url));
-        }
-        self.join_catalogs();
-    }
-
     pub(super) fn models_group(
         &self,
         theme: &super::Theme,
@@ -593,27 +453,31 @@ impl Launcher {
             Ok(free) => format!("インストール先の空き {}", amount(*free)),
             Err(why) => format!("インストール先の空きを調べられません: {why}"),
         };
-        let families = families_in_order().filter_map(|family| {
-            let models: Vec<Entry<'_>> = self
-                .catalog
-                .models
-                .iter()
-                .filter(|model| model.family == family)
-                .map(Entry::from)
-                .collect();
-            (!models.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(SP_3)
-                    .child(subheading(theme, &family_heading(family)))
-                    .children(
-                        models
-                            .into_iter()
-                            .map(|model| self.model_item(model, theme, cx)),
-                    )
+        let catalog_part = self.catalog_part(theme, window, cx);
+        let families: Vec<_> = families_in_order()
+            .filter_map(|family| {
+                let models: Vec<Entry<'_>> = self
+                    .catalog
+                    .models
+                    .iter()
+                    .filter(|model| model.family == family)
+                    .map(Entry::from)
+                    .collect();
+                (!models.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(SP_3)
+                        .child(subheading(theme, &family_heading(family)))
+                        .children(
+                            models
+                                .into_iter()
+                                .map(|model| self.model_item(model, theme, cx)),
+                        )
+                })
             })
-        });
+            .collect();
+        let tools_part = self.tools_part(theme, cx);
         group(theme, "models", "モデル")
             .when(!any_there, |group| group.child(note(theme, MODELS_NOTE)))
             .child(
@@ -630,14 +494,249 @@ impl Launcher {
                     .flex()
                     .flex_col()
                     .gap(SP_3 + SP_2)
+                    .child(catalog_part)
                     .children(families)
-                    .children(self.tools_part(theme, cx))
-                    .child(self.catalogs_part(theme, window, cx)),
+                    .children(tools_part),
             )
     }
 
-    /// The tools of the catalogs under their heading, installed as the models are; none when
-    /// the catalogs have none.
+    /// The catalog section: URL field (empty = default HF catalog) + fetch button, overwrite
+    /// confirmation when `catalog.yaml` already exists, and open/reload buttons once downloaded.
+    fn catalog_part(
+        &self,
+        theme: &super::Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let local_exists = self.catalog_state != LocalState::Absent;
+        let can_fetch = !self.catalog_fetching;
+        let fetch_label = if self.catalog_fetching {
+            "取得中…"
+        } else if local_exists {
+            "再取得"
+        } else {
+            "カタログを取得"
+        };
+        let input_row = row()
+            .child(
+                field(
+                    theme,
+                    "catalog",
+                    self.catalog_field.focus_handle(cx).is_focused(window),
+                )
+                .flex_grow(1.)
+                .flex_basis(px(220.))
+                .child(self.catalog_field.clone()),
+            )
+            .child(
+                button(theme, "fetch-catalog", fetch_label, can_fetch).when(can_fetch, |b| {
+                    b.on_click(
+                        cx.listener(|this, _, window, cx| this.fetch_typed_catalog(window, cx)),
+                    )
+                }),
+            );
+
+        let confirm = self
+            .confirming_catalog
+            .as_ref()
+            .map(|url| self.confirm_catalog_overwrite(url, theme, cx));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(SP_2)
+            .child(subheading(theme, "カタログ"))
+            .child(input_row)
+            .children(confirm)
+            .children(self.catalog_fetch_trouble(theme, cx))
+            .child(self.catalog_status(theme, cx))
+    }
+
+    /// Status line and open/reload controls for the local `catalog.yaml`.
+    fn catalog_status(&self, theme: &super::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let path_str = self.catalog_path().display().to_string();
+        match &self.catalog_state {
+            LocalState::Absent => div()
+                .flex()
+                .flex_col()
+                .gap(SP_1)
+                .child(note_line(
+                    theme,
+                    format!("既定のカタログ: {DEFAULT_CATALOG_URL}"),
+                ))
+                .into_any_element(),
+            LocalState::Loaded => {
+                let summary = if self.catalog.tools.is_empty() {
+                    format!("取得済み（モデル {} 件）", self.catalog.models.len())
+                } else {
+                    format!(
+                        "取得済み（モデル {} 件・道具 {} 件）",
+                        self.catalog.models.len(),
+                        self.catalog.tools.len()
+                    )
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(SP_2)
+                    .child(note_line(theme, summary))
+                    .child(
+                        row()
+                            .child(path_box(theme, "catalog-path", &path_str))
+                            .child(button(theme, "open-catalog", "YAML を開く", true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.machine.open(&this.catalog_path(), cx);
+                                }),
+                            ))
+                            .child(
+                                button(
+                                    theme,
+                                    "reload-catalog",
+                                    "再読み込み",
+                                    !self.catalog_fetching,
+                                )
+                                .when(
+                                    !self.catalog_fetching,
+                                    |b| {
+                                        b.on_click(cx.listener(|this, _, _, cx| {
+                                            this.reload_local_catalog(cx);
+                                        }))
+                                    },
+                                ),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            LocalState::Failed(why) => div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(SP_2)
+                .child(trouble(
+                    theme,
+                    "catalog-local",
+                    format!("{}（詳しくはログ）", why.short),
+                ))
+                .child(path_box(theme, "catalog-path", &path_str))
+                .child(
+                    row()
+                        .child(button(theme, "open-catalog", "YAML を開く", true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.machine.open(&this.catalog_path(), cx);
+                            }),
+                        ))
+                        .child(
+                            button(
+                                theme,
+                                "reload-catalog",
+                                "再読み込み",
+                                !self.catalog_fetching,
+                            )
+                            .when(!self.catalog_fetching, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| {
+                                    this.reload_local_catalog(cx);
+                                }))
+                            }),
+                        )
+                        .child(
+                            button(theme, "catalog-local-log", "ログを開く", true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.machine.open(&this.models_log(), cx);
+                                }),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        }
+    }
+
+    /// Error message (and optional log button) for the last catalog URL input or download attempt.
+    fn catalog_fetch_trouble(
+        &self,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let why = self.catalog_trouble.as_ref()?;
+        if why.full.is_empty() {
+            return Some(trouble(theme, "catalog", why.short.clone()).into_any_element());
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(SP_1)
+                .child(trouble(
+                    theme,
+                    "catalog",
+                    format!("{}（詳しくはログ）", why.short),
+                ))
+                .child(
+                    button(theme, "catalog-log", "ログを開く", true).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.machine.open(&this.models_log(), cx);
+                        },
+                    )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Confirmation panel before overwriting an existing local `catalog.yaml`.
+    fn confirm_catalog_overwrite(
+        &self,
+        url: &str,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let url_owned = url.to_owned();
+        let path = self.catalog_path().display().to_string();
+        div()
+            .id("confirm-catalog-overwrite")
+            .debug_selector(|| "confirm-catalog-overwrite".to_owned())
+            .role(Role::Group)
+            .aria_label("カタログ上書きの確認")
+            .flex()
+            .flex_col()
+            .gap(SP_3)
+            .px(SP_3)
+            .py(SP_3)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(RADIUS_SM)
+            .bg(theme.surface_raised)
+            .text_size(FS_SM)
+            .line_height(gpui::relative(1.5))
+            .child(text(
+                "現在の catalog.yaml を上書きして再取得しますか？ 手動で編集した内容は失われます。",
+            ))
+            .child(
+                div()
+                    .text_color(theme.muted)
+                    .child(text(format!("保存先: {path}"))),
+            )
+            .child(
+                row()
+                    .child(
+                        button(theme, "catalog-overwrite-go", "上書きして取得", true).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.start_fetch_catalog(url_owned.clone(), cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        button(theme, "catalog-overwrite-cancel", "やめる", true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.confirming_catalog = None;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+    }
+
+    /// The tools of the catalog under their heading, installed as the models are; none when the
+    /// catalog has none.
     fn tools_part(&self, theme: &super::Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
         (!self.catalog.tools.is_empty()).then(|| {
             div()
@@ -822,51 +921,6 @@ impl Launcher {
         .child(answers)
     }
 
-    /// The question before the added catalog `entry` is taken out while files of its models are
-    /// there: what of them would go and what stays, and the three answers.
-    fn confirm_drop(
-        &self,
-        entry: &str,
-        asked: &Dropping,
-        theme: &super::Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let index = asked.index;
-        let answers = row()
-            .child(
-                button(theme, "drop-with-files", "ファイルも消して外す", true).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.drop_catalog(index, true);
-                        cx.notify();
-                    }),
-                ),
-            )
-            .child(
-                button(theme, "drop-alone", "カタログだけ外す", true).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.drop_catalog(index, false);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                button(theme, "drop-cancel", "やめる", true).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.dropping = None;
-                        cx.notify();
-                    },
-                )),
-            );
-        self.question(
-            theme,
-            "confirm-drop",
-            "追加カタログを外す確認",
-            format!("{entry} を外しますか？ このカタログのモデルのファイルがあります。"),
-            &asked.removal,
-        )
-        .child(answers)
-    }
-
     /// A question before files of models go: what goes and what stays, each by its role and
     /// path, a file that stays with the models that need it; its answers follow.
     fn question(
@@ -944,141 +998,6 @@ impl Launcher {
                         .children(kept),
                 )
             })
-    }
-
-    /// The catalogs added: each with how it went and its button, then the field and the buttons
-    /// that add one.
-    fn catalogs_part(
-        &self,
-        theme: &super::Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let entries: Vec<_> = self
-            .settings
-            .catalogs
-            .iter()
-            .zip(&self.joined)
-            .enumerate()
-            .map(|(index, (entry, joined))| self.catalog_entry(index, entry, joined, theme, cx))
-            .collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap(SP_2)
-            .child(subheading(theme, "追加カタログ"))
-            .children(entries)
-            .child(self.catalog_adding(theme, window, cx))
-            .children(
-                self.catalog_trouble
-                    .clone()
-                    .map(|why| trouble(theme, "catalog", why)),
-            )
-    }
-
-    /// An added catalog: where it is read from and its button, how it went, and the question
-    /// before it is taken out.
-    fn catalog_entry(
-        &self,
-        index: usize,
-        entry: &str,
-        joined: &Joined,
-        theme: &super::Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let can_remove = self.queue.idle() && self.dropping.is_none();
-        let copied =
-            |ids: &[String]| format!("前回読めた内容で表示しています（モデル {} 件）", ids.len());
-        let (said, why) = match joined {
-            Joined::Reading => (Some("読み込み中".to_owned()), None),
-            Joined::Added(ids) => (Some(format!("モデル {} 件を追加しました", ids.len())), None),
-            Joined::Copied { ids, why: None } => {
-                (Some(format!("読み込み中。{}", copied(ids))), None)
-            }
-            Joined::Copied {
-                ids,
-                why: Some(why),
-            } => (Some(copied(ids)), Some(why)),
-            Joined::Left(why) => (None, Some(why)),
-        };
-        let confirm = self
-            .dropping
-            .as_ref()
-            .filter(|asked| asked.index == index)
-            .map(|asked| self.confirm_drop(entry, asked, theme, cx));
-        div()
-            .flex()
-            .flex_col()
-            .gap(SP_1)
-            .child(
-                row()
-                    .child(path_box(theme, &format!("catalog-{index}"), entry))
-                    .child(
-                        button(
-                            theme,
-                            &format!("remove-catalog-{index}"),
-                            "削除",
-                            can_remove,
-                        )
-                        .when(can_remove, |b| {
-                            b.on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_catalog(index, cx);
-                            }))
-                        }),
-                    ),
-            )
-            .children(why.map(|why| {
-                // in a few words, and in full in the log that opens from under it
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(SP_1)
-                    .child(trouble(
-                        theme,
-                        &format!("catalog-{index}"),
-                        format!("{}（詳しくはログ）", why.short),
-                    ))
-                    .child(
-                        button(theme, &format!("catalog-log-{index}"), "ログを開く", true)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.machine.open(&this.models_log(), cx);
-                            })),
-                    )
-            }))
-            .children(said.map(|said| note_line(theme, said)))
-            .children(confirm)
-    }
-
-    /// The field a catalog is typed or pasted into, and the buttons that add one.
-    fn catalog_adding(
-        &self,
-        theme: &super::Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let can_pick = !self.picking_catalog;
-        row()
-            .child(
-                field(
-                    theme,
-                    "catalog",
-                    self.catalog_field.focus_handle(cx).is_focused(window),
-                )
-                .flex_grow(1.)
-                .flex_basis(px(220.))
-                .child(self.catalog_field.clone()),
-            )
-            .child(
-                button(theme, "add-catalog", "追加", true).on_click(
-                    cx.listener(|this, _, window, cx| this.add_typed_catalog(window, cx)),
-                ),
-            )
-            .child(
-                button(theme, "pick-catalog", "ファイルを選ぶ…", can_pick).when(can_pick, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.pick_catalog(cx)))
-                }),
-            )
     }
 }
 

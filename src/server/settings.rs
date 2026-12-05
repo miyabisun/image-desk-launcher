@@ -1,33 +1,15 @@
 //! The settings of the image-desk server that the launcher keeps: the ComfyUI it manages, the
-//! catalogs it adds and the models folder of that ComfyUI (which the server puts the LoRAs it
-//! fetches into), written into the server's settings file (`image_desk_config`) so that the
-//! server, started by the launcher or by hand, has the same setup. The other settings of the file
-//! stay as they are, and a file that cannot be read is left alone. A catalog of the web is told
-//! by the copy the launcher keeps of it, so that the server starts with the same models without
-//! the web; one never read yet is not told.
+//! local catalog file it saved and the models folder of that ComfyUI (which the server puts the
+//! LoRAs it fetches into), written into the server's settings file (`image_desk_config`) so that
+//! the server, started by the launcher or by hand, has the same setup. The other settings of the
+//! file stay as they are, and a file that cannot be read is left alone.
 
 use std::path::Path;
 
-use image_desk_catalog::is_web;
 use image_desk_config::{Llm, parse, text};
 
 /// What tells a reader of the settings file who writes into it.
 const HEADER: &str = "# image-desk-launcher keeps `comfyui`, `catalogs`, `comfyui_models` and `llm` as its settings say; the other settings stay as written.\n";
-
-/// What the server is told of the added catalog `entry` of the launcher's settings, whose models
-/// are `listed` or not: a file by the entry itself, a catalog of the web by its `copy` (none
-/// while no copy is kept); nothing while its models are not listed.
-#[must_use]
-pub fn told(entry: &str, listed: bool, copy: Option<&Path>) -> Option<String> {
-    if !listed {
-        return None;
-    }
-    if is_web(entry) {
-        copy.map(|copy| copy.display().to_string())
-    } else {
-        Some(entry.to_owned())
-    }
-}
 
 /// What the launcher tells the server in its settings file: the ComfyUI it manages, the catalogs
 /// it lists, the models folder of that ComfyUI, and the LLM it converts prompts with, if any.
@@ -101,8 +83,6 @@ pub fn write(path: &Path, told: &Told) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use image_desk_config::Config;
 
     use super::*;
@@ -122,34 +102,6 @@ mod tests {
 
     fn catalogs(entries: &[&str]) -> Vec<String> {
         entries.iter().map(|entry| (*entry).to_owned()).collect()
-    }
-
-    #[test]
-    fn a_file_is_told_by_its_entry_and_a_catalog_of_the_web_by_its_copy() {
-        let copy = PathBuf::from("/home/you/.config/image-desk/catalogs/0123456789abcdef.yaml");
-        assert_eq!(
-            told("/srv/models.yaml", true, None),
-            Some("/srv/models.yaml".to_owned())
-        );
-        assert_eq!(
-            told("more.yaml", true, None),
-            Some("more.yaml".to_owned()),
-            "relative to the folder both files are in"
-        );
-        assert_eq!(
-            told("https://example.com/models.yaml", true, Some(&copy)),
-            Some(copy.display().to_string())
-        );
-        assert_eq!(
-            told("https://example.com/models.yaml", true, None),
-            None,
-            "never read: the server could not start with it"
-        );
-        assert_eq!(told("/srv/broken.yaml", false, None), None, "not listed");
-        assert_eq!(
-            told("https://example.com/models.yaml", false, Some(&copy)),
-            None
-        );
     }
 
     #[test]

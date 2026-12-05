@@ -47,7 +47,8 @@ settings. The first time, with nothing installed yet:
    launcher, which then starts again. Do this first: an update waits while ComfyUI is installed
    or a model is fetched.
 3. Press **導入** under **ComfyUI**. While it installs (some minutes on a fast line), press
-   **取得** on a model under **モデル**; Anima Turbo v1.2 (5.67 GB) is one of the smallest.
+   **カタログを取得** under **モデル** (leave the URL field empty to fetch the default catalog from
+   Hugging Face), then press **取得** on a model; Anima Turbo v1.2 is one of the smallest.
 4. When both are done, press **まとめて起動** at the top. ComfyUI answers after some seconds.
 5. When both lamps say 稼働中, press **ブラウザで開く** and draw a gacha on the page.
 
@@ -142,12 +143,11 @@ The launcher keeps four settings of the server in the server's
 [settings file](https://github.com/miyabi-sunny-side/image-desk#files), so that the server,
 started by hand as well, draws with what the launcher set up: `comfyui`, the address of the
 ComfyUI it manages (`http://127.0.0.1:8188`, or the port of `comfyui_port`); `catalogs`, the
-catalogs it lists; `comfyui_models`, the `models` folder of the install folder, which the server
+local `catalog.yaml` saved beside `launcher.yaml` when valid; `comfyui_models`, the `models`
+folder of the install folder, which the server
 puts the [LoRAs](https://github.com/miyabi-sunny-side/image-desk#loras) it installs into; and
 `llm`, the LLM of **設定** (none when none is set there, which takes away an `llm` written into
-the file by hand; its `timeout` is left to the server's default). A file is told by its path,
-and a catalog of the web by the copy the launcher keeps of it, so that the server starts with the
-same models without the web; one never read yet is left out. The launcher writes them as it
+the file by hand; its `timeout` is left to the server's default). The launcher writes them as it
 opens and whenever they change (`comfyui_models` follows the install folder), keeps the other
 settings of the file, and leaves the file as it is when it says them already. A file it cannot
 read is not changed: the window says why, with its path, and writes it once it is set right and
@@ -155,12 +155,23 @@ something changes.
 
 ## Models
 
-**モデル** lists the models of the catalogs by family, those that draw first and those that edit
-pictures after them, their headings marked （加工）, and then their tools under
+**モデル** uses a single local `catalog.yaml` kept beside `launcher.yaml`. No model catalog is
+built into the launcher or the server:
+
+- Leave the URL field under **カタログ** empty and press **カタログを取得** to download the default
+  catalog from Hugging Face
+  (`https://huggingface.co/datasets/miyabisun/image-desk-catalog/resolve/main/catalog.yaml`), or
+  paste another `https://` catalog URL (`http://` is allowed on this machine alone).
+- Once downloaded, press **YAML を開く** to add or edit models directly in `catalog.yaml`, then
+  press **再読み込み** to apply your edits.
+- Pressing **再取得** when `catalog.yaml` already exists asks for confirmation before overwriting
+  local edits. If a download or parse fails, the existing `catalog.yaml` is left untouched and
+  details are written to `logs/models.log`.
+
+The catalog's models are listed by family, those that draw first and those that edit
+pictures after them, their headings marked （加工）, and then its tools under
 **道具（2 倍化・背景の切り抜き）**, each named with what it does; a tool is fetched, stopped and
-removed as a model is. The catalog built in is image-desk's
-([`catalog.yaml`](https://github.com/miyabi-sunny-side/image-desk/blob/main/catalog.yaml)) of the
-commit the launcher is built with; its form is told in
+removed as a model is. The catalog format is described in
 [image-desk's README](https://github.com/miyabi-sunny-side/image-desk#models).
 
 Each model shows 未導入 (not there), 取得中 (being fetched, with the file, how much of it has
@@ -192,20 +203,6 @@ found in its place unmarked is checked before it is fetched over.
 needs stays (one that can be drawn with, one asked for and partly fetched, or one being fetched),
 with the names of those models.
 
-**追加カタログ** adds catalogs of the same form to the built-in one, by their address
-(`https://`, or `http://` to this machine alone) or the path of a file, typed or pasted into the
-field or chosen with **ファイルを選ぶ…**. Their models join the list. A catalog that cannot be
-read, is not a catalog or clashes with another is shown with a short reason, and **ログを開く**
-under it opens `logs/models.log`, which has the error in full; the others are listed all the
-same. The added catalogs are kept in the settings file and read again at every start. Of a
-catalog on the web, a copy of what was read last is kept in `catalogs/` beside the settings file:
-while it is read again, or when it cannot be, its models are listed from the copy, saying so.
-
-**削除** of a catalog takes it out of the list, except while a model is being fetched. When files
-of its models are in `models/`, it first tells which of them would go and which stay because
-another model needs them, and asks: **ファイルも消して外す**, **カタログだけ外す** (the files stay)
-or **やめる**. Its copy goes with it.
-
 ## Updates
 
 The launcher and the server are published apart, each with versions of its own: the launcher in
@@ -221,7 +218,7 @@ lookup that fails (no connection, a refusal) is told quietly beside the versions
 stands in the way of nothing.
 
 **更新** takes what is newer, the server, the launcher or both, and installs the server of the
-latest release when none is beside the launcher (a new launcher brings the catalog and the pins of
+latest release when none is beside the launcher (a new launcher brings the pins of
 ComfyUI built into it):
 
 1. The archive of each is fetched into `update/` of the install folder, going on from what came

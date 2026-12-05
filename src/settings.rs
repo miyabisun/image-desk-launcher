@@ -1,6 +1,6 @@
 //! What the user chose in the launcher, kept for the next start in its settings file
 //! (`image_desk_paths::launcher`): the theme, the folder the desk is installed into, the port
-//! ComfyUI answers on, the catalogs added to the built-in one, and how the server is started
+//! ComfyUI answers on, and how the server is started
 //! (its port, whether other machines of the home reach it, the restricted categories, the LLM
 //! it converts prompts with). The launcher alone writes the file; a file that is missing means
 //! the defaults, and a setting an earlier launcher wrote that this one no longer has is passed
@@ -43,10 +43,6 @@ pub struct Settings {
     /// The port ComfyUI answers on, on this machine alone.
     #[serde(skip_serializing_if = "is_default_port")]
     pub comfyui_port: u16,
-    /// The catalogs added to the built-in one, in their order: each an address on the web or a
-    /// file, as the server's settings name them (`image_desk_catalog::Source`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub catalogs: Vec<String>,
     /// The port the server the launcher starts answers on, on this machine alone.
     #[serde(skip_serializing_if = "is_default_server_port")]
     pub server_port: u16,
@@ -132,7 +128,6 @@ impl Default for Settings {
             theme: ThemeChoice::default(),
             install_folder: None,
             comfyui_port: COMFYUI_PORT,
-            catalogs: Vec::new(),
             server_port: SERVER_PORT,
             restricted_categories: true,
             open_to_lan: false,
@@ -248,7 +243,6 @@ mod tests {
             theme: ThemeChoice::Dark,
             install_folder: Some(folder),
             comfyui_port: 8190,
-            catalogs: vec!["https://example.com/models.yaml".to_owned()],
             ..Settings::default()
         };
         let text = serde_norway::to_string(&chosen).unwrap();
@@ -351,17 +345,19 @@ mod tests {
     }
 
     #[test]
-    fn the_catalogs_added_are_kept_in_their_order_and_none_are_not_written() {
-        let text = "catalogs:\n  - https://example.com/models.yaml\n  - /srv/more.yaml\n";
-        assert_eq!(
-            Settings::parse(text).map(|s| s.catalogs),
-            Ok(vec![
-                "https://example.com/models.yaml".to_owned(),
-                "/srv/more.yaml".to_owned()
-            ])
-        );
-        assert_eq!(Settings::default().catalogs, Vec::<String>::new());
-        let text = serde_norway::to_string(&Settings::default()).unwrap();
+    fn earlier_launchers_catalogs_field_is_ignored_and_dropped_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher.yaml");
+        std::fs::write(
+            &path,
+            "comfyui_port: 8190\ncatalogs:\n  - https://example.com/models.yaml\n",
+        )
+        .unwrap();
+        let (settings, trouble) = Settings::load(&path);
+        assert_eq!(trouble, None, "old catalogs field does not block startup");
+        assert_eq!(settings.comfyui_port, 8190);
+        settings.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("catalogs"), "{text}");
     }
 

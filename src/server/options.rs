@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn what_is_typed_is_kept_and_the_other_settings_stay() {
         let before = Settings {
-            catalogs: vec!["more.yaml".to_owned()],
+            theme: crate::settings::ThemeChoice::Dark,
             ..Settings::default()
         };
         let typed = Draft {

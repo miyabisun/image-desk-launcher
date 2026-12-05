@@ -353,7 +353,8 @@ fn kept(places: &Places) -> (Settings, Option<String>) {
 fn with_nothing_kept_it_shows_the_default_folder_and_writes_nothing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert!(
         !shown_folder(vcx, &places.default_folder),
         "in the settings"
@@ -377,7 +378,8 @@ fn a_folder_picked_is_shown_kept_and_put_back_to_the_default(cx: &mut TestAppCon
     let places = places(dir.path());
     let picked = dir.path().join("ドライブ D").join("image-desk");
     std::fs::create_dir_all(&picked).unwrap();
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&picked));
@@ -401,7 +403,8 @@ fn picking_the_default_folder_keeps_no_folder(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
     std::fs::create_dir_all(&places.default_folder).unwrap();
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&places.default_folder));
@@ -414,7 +417,8 @@ fn a_folder_it_cannot_install_into_is_refused_and_the_one_before_stays(cx: &mut 
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
     let missing = dir.path().join("missing");
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&missing));
@@ -441,7 +445,8 @@ fn a_folder_it_cannot_install_into_is_refused_and_the_one_before_stays(cx: &mut 
 fn closing_the_picker_changes_nothing_and_it_opens_again(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
     // pressed again while it is open: the one picker stays
@@ -490,7 +495,8 @@ fn the_keyboard_reaches_the_install_and_the_folder_picker(cx: &mut TestAppContex
 fn each_theme_chosen_is_kept(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     settings_view(vcx, true);
     for (choice, name) in ThemeChoice::ALL.into_iter().rev() {
         click(vcx, &format!("choice-{name}"));
@@ -504,7 +510,8 @@ fn a_settings_file_it_cannot_read_is_told_until_the_settings_are_kept(cx: &mut T
     let places = places(dir.path());
     std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
     std::fs::write(&places.settings, "theme: [dark\n").unwrap();
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     let trouble = bounds(vcx, "trouble-settings").expect("the trouble is told");
     assert!(trouble.size.width > px(0.));
     settings_view(vcx, true);
@@ -527,7 +534,8 @@ fn settings_it_cannot_keep_are_told(cx: &mut TestAppContext) {
         settings: blocked.join("launcher.yaml"),
         ..places(dir.path())
     };
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     settings_view(vcx, true);
     click(vcx, "choice-ライト");
     assert!(bounds(vcx, "trouble-settings").is_some());
@@ -546,7 +554,8 @@ fn a_long_folder_wraps_inside_the_narrowest_window(cx: &mut TestAppContext) {
         picked.push(part);
     }
     std::fs::create_dir_all(&picked).unwrap();
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
     pick(vcx, Some(&picked));
@@ -818,7 +827,8 @@ fn another_install_folder_shows_how_far_comfyui_is_installed_there(cx: &mut Test
     let picked = dir.path().join("picked");
     std::fs::create_dir_all(&picked).unwrap();
     installed(&picked, whole());
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert!(shows(vcx, "未導入"));
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
@@ -1038,7 +1048,8 @@ fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
 fn a_page_that_fits_has_no_thumb(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     // the thumb follows the page as it was laid out the frame before
     vcx.update(gpui::Window::simulate_next_frame);
     vcx.run_until_parked();
@@ -1071,8 +1082,176 @@ fn what_is_said_of_comfyui_wraps_inside_the_narrowest_window(cx: &mut TestAppCon
 const TURBO: &str = "anima-turbo-v1.2";
 const AESTHETIC: &str = "anima-aesthetic-v1.1";
 
+/// A test fixture catalog covering all seven families and two tools.
+const SAMPLE_CATALOG_YAML: &str = "\
+files:
+  checkpoints/sample-sdxl.safetensors:
+    url: https://example.com/sample-sdxl.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 6500000000
+    role: model
+  diffusion_models/anima-turbo-v1.2.safetensors:
+    url: https://example.com/anima-turbo-v1.2.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 4184000000
+    role: model
+  diffusion_models/anima-aesthetic-v1.1.safetensors:
+    url: https://example.com/anima-aesthetic-v1.1.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 4184000000
+    role: model
+  diffusion_models/krea2-turbo.safetensors:
+    url: https://example.com/krea2-turbo.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 8000000000
+    role: model
+  diffusion_models/moss-image.safetensors:
+    url: https://example.com/moss-image.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 8000000000
+    role: model
+  diffusion_models/minimax-h3.safetensors:
+    url: https://example.com/minimax-h3.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 10000000000
+    role: model
+  diffusion_models/p-image-oss.safetensors:
+    url: https://example.com/p-image-oss.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 6000000000
+    role: model
+  diffusion_models/qwen-image-2.1.safetensors:
+    url: https://example.com/qwen-image-2.1.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 7000000000
+    role: model
+  text_encoders/qwen_3_06b_base.safetensors:
+    url: https://example.com/qwen_3_06b_base.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 1230000000
+    role: text_encoder
+  text_encoders/minimax-te.safetensors:
+    url: https://example.com/minimax-te.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 16000000000
+    role: text_encoder
+  vae/qwen_image_vae.safetensors:
+    url: https://example.com/qwen_image_vae.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 250000000
+    role: vae
+  vae_approx/lighttaew2_1.safetensors:
+    url: https://example.com/lighttaew2_1.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 10000000
+    role: taesd
+  diffusion_models/kandinsky-sr.safetensors:
+    url: https://example.com/kandinsky-sr.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 2000000000
+    role: model
+  ben3/ben3.pth:
+    url: https://example.com/ben3.pth
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 464500000
+    role: model
+models:
+  - id: sample-sdxl
+    family: sdxl
+    name: Sample SDXL
+    files:
+      - path: checkpoints/sample-sdxl.safetensors
+    recommended: {width: 1024, height: 1024, steps: 20, cfg: 5, sampler: euler, scheduler: normal}
+    gacha: {cut: 0.3}
+  - id: anima-turbo-v1.2
+    family: anima
+    name: Anima Turbo v1.2
+    files:
+      - path: diffusion_models/anima-turbo-v1.2.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+      - path: vae_approx/lighttaew2_1.safetensors
+        optional: true
+    recommended: {width: 1024, height: 1024, steps: 20, cfg: 4, sampler: er_sde, scheduler: simple}
+    gacha: {cut: 0.4}
+  - id: anima-aesthetic-v1.1
+    family: anima
+    name: Anima Aesthetic v1.1
+    files:
+      - path: diffusion_models/anima-aesthetic-v1.1.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+      - path: vae_approx/lighttaew2_1.safetensors
+        optional: true
+    recommended: {width: 1024, height: 1024, steps: 20, cfg: 4, sampler: er_sde, scheduler: simple}
+    gacha: {cut: 0.4}
+  - id: krea2-turbo
+    family: krea2
+    name: Krea 2 Turbo
+    files:
+      - path: diffusion_models/krea2-turbo.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {width: 1024, height: 1024, steps: 8, cfg: 1, sampler: euler, scheduler: simple}
+    gacha: {cut: 0.5}
+  - id: moss-image-sft
+    family: moss-image
+    name: MOSS-Image SFT
+    files:
+      - path: diffusion_models/moss-image.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {width: 1024, height: 1024, steps: 20, cfg: 4, sampler: euler, scheduler: simple}
+    gacha: {cut: 0.4}
+  - id: minimax-h3-image
+    family: minimax-h3-image
+    name: MiniMax H3-Image
+    files:
+      - path: diffusion_models/minimax-h3.safetensors
+      - path: text_encoders/minimax-te.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {width: 1024, height: 1024, steps: 20, cfg: 4, sampler: euler, scheduler: simple}
+  - id: p-image-oss
+    family: p-h3-image
+    name: P-Image-OSS
+    files:
+      - path: diffusion_models/p-image-oss.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {width: 1024, height: 1024, steps: 10, cfg: 1, sampler: euler, scheduler: simple}
+    sigmas: [1.0, 0.5, 0.0]
+  - id: qwen-image-2.1
+    family: qwen-image-2.1
+    name: Qwen-Image 2.1
+    files:
+      - path: diffusion_models/qwen-image-2.1.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {width: 1024, height: 1024, steps: 20, cfg: 4, sampler: euler, scheduler: simple}
+tools:
+  - id: kandinsky-imagesr-2.0
+    kind: kandinsky-imagesr
+    name: Kandinsky ImageSR 2.0
+    files:
+      - path: diffusion_models/kandinsky-sr.safetensors
+      - path: vae/qwen_image_vae.safetensors
+  - id: ben3
+    kind: ben3
+    name: BEN3
+    files:
+      - path: ben3/ben3.pth
+";
+
 fn built_in() -> image_desk_catalog::Catalog {
-    image_desk_catalog::parse(image_desk_catalog::BUILT_IN).unwrap()
+    image_desk_catalog::parse(SAMPLE_CATALOG_YAML).unwrap()
+}
+
+/// Writes `SAMPLE_CATALOG_YAML` to the local `catalog.yaml` beside `places.settings`.
+fn seed_catalog(places: &Places) -> PathBuf {
+    let path = crate::models::catalogs::local_path(places.settings.parent().unwrap());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, SAMPLE_CATALOG_YAML).unwrap();
+    path
 }
 
 /// The models folder of the default install folder of `places`.
@@ -1113,14 +1292,16 @@ fn tell_fetch(fake: &Fake, vcx: &mut VisualTestContext, event: download::Event) 
 fn the_models_of_the_catalog_are_offered_by_family_with_their_sizes(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (_, vcx) = open(cx, &places);
+    seed_catalog(&places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     for heading in [
         "モデル",
+        "カタログ",
         "SDXL",
         "Anima",
         "Krea 2",
         "MOSS-Image",
-        "追加カタログ",
     ] {
         assert!(shows(vcx, heading), "{heading}");
     }
@@ -1166,7 +1347,9 @@ fn the_tools_of_the_catalog_are_offered_after_the_models_each_with_what_it_does(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (_, vcx) = open(cx, &places);
+    seed_catalog(&places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     let heading = "道具（2 倍化・背景の切り抜き）";
     for name in [
         heading,
@@ -1195,6 +1378,7 @@ fn a_model_is_fetched_whole_with_comfyui_not_installed_and_tells_how_far_it_has_
 ) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert!(shows(vcx, "未導入"), "ComfyUI is not installed");
@@ -1254,6 +1438,7 @@ fn a_model_is_fetched_whole_with_comfyui_not_installed_and_tells_how_far_it_has_
 fn models_asked_for_meanwhile_wait_their_turn(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     click(vcx, &format!("button-fetch-{TURBO}"));
@@ -1270,6 +1455,7 @@ fn models_asked_for_meanwhile_wait_their_turn(cx: &mut TestAppContext) {
 fn a_fetch_stopped_goes_on_later_from_where_it_was(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     click(vcx, &format!("button-fetch-{TURBO}"));
@@ -1308,6 +1494,7 @@ fn a_fetch_stopped_goes_on_later_from_where_it_was(cx: &mut TestAppContext) {
 fn a_fetch_that_failed_says_why_until_it_is_asked_again(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     click(vcx, &format!("button-fetch-{TURBO}"));
@@ -1343,6 +1530,7 @@ fn a_fetch_that_failed_says_why_until_it_is_asked_again(cx: &mut TestAppContext)
 fn a_fetch_cut_off_says_when_it_goes_on_and_a_stop_stops_the_wait(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     click(vcx, &format!("button-fetch-{TURBO}"));
@@ -1382,6 +1570,7 @@ fn a_fetch_cut_off_says_when_it_goes_on_and_a_stop_stops_the_wait(cx: &mut TestA
 fn a_model_with_no_room_for_it_is_not_fetched_and_says_so(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let fake = Rc::new(Fake {
         free: Some(5_000_000_000),
         ..Fake::default()
@@ -1429,6 +1618,7 @@ fn a_model_with_no_room_for_it_is_not_fetched_and_says_so(cx: &mut TestAppContex
 fn removing_a_model_tells_what_goes_and_keeps_what_another_needs(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let models = models_of(&places);
     fetched_already(&models, TURBO);
     fetched_already(&models, AESTHETIC);
@@ -1504,268 +1694,154 @@ models:
 }
 
 #[gpui::test]
-fn a_catalog_added_by_its_file_or_its_address_joins_the_list_and_is_kept(cx: &mut TestAppContext) {
+fn default_catalog_is_fetched_with_empty_field_and_editable_locally(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let file = dir.path().join("extra.yaml");
-    std::fs::write(&file, extra("extra-file")).unwrap();
+    let catalog_path = crate::models::catalogs::local_path(places.settings.parent().unwrap());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    type_catalog(vcx, &format!("\"{}\"", file.display()));
-    assert!(shows(vcx, "Sample extra-file"));
-    assert!(shows(vcx, &file.display().to_string()));
-    assert!(shows(vcx, "モデル 1 件を追加しました"));
-    assert!(said_of(vcx, "未導入・合計 2.00 GB・取得に要る空き 2.00 GB"));
 
-    let url = "https://example.com/models.yaml";
-    type_catalog(vcx, url);
-    assert!(shows(vcx, "読み込み中"));
+    // Initially absent: shows default URL note, no models, server config has no catalogs.
+    assert!(shows(
+        vcx,
+        &format!(
+            "既定のカタログ: {}",
+            crate::models::catalogs::DEFAULT_CATALOG_URL
+        )
+    ));
+    assert!(bounds(vcx, "button-fetch-catalog").is_some());
+    assert!(bounds(vcx, "button-open-catalog").is_none());
+    assert_eq!(server_settings(&places).catalogs, Vec::<String>::new());
+
+    // Clicking fetch with empty field requests DEFAULT_CATALOG_URL.
+    click(vcx, "button-fetch-catalog");
+    assert!(shows(vcx, "取得中…"));
     let (asked, reply) = fake.reads.borrow_mut().remove(0);
-    assert_eq!(asked, url);
-    reply(Ok(extra("extra-web")));
+    assert_eq!(asked, crate::models::catalogs::DEFAULT_CATALOG_URL);
+    reply(Ok(extra("from-hf")));
     vcx.run_until_parked();
-    assert!(shows(vcx, "Sample extra-web"));
+
+    // Saved locally, loaded into UI, and written to server config.yaml.
     assert_eq!(
-        kept(&places).0.catalogs,
-        [file.display().to_string(), url.to_owned()]
+        std::fs::read_to_string(&catalog_path).unwrap(),
+        extra("from-hf")
     );
-    // another is added alone: the one of the web is not read again meanwhile
-    let more = dir.path().join("more.yaml");
-    std::fs::write(&more, extra("extra-more")).unwrap();
-    type_catalog(vcx, &more.display().to_string());
-    assert!(shows(vcx, "Sample extra-more") && shows(vcx, "Sample extra-web"));
-    assert!(fake.reads.borrow().is_empty(), "nothing asked of the web");
-    click(vcx, "button-remove-catalog-2");
+    assert!(shows(vcx, "Sample from-hf"));
+    assert!(shows(vcx, "取得済み（モデル 1 件）"));
+    assert!(shows(vcx, &catalog_path.display().to_string()));
+    assert_eq!(
+        server_settings(&places).catalogs,
+        [catalog_path.display().to_string()]
+    );
 
-    // the next start reads them again
-    let mut next = TestAppContext::single();
-    let again_fake = Rc::new(Fake::default());
-    let (_, again) = open_with(&mut next, &places, Rc::clone(&again_fake));
-    assert!(shows(again, "Sample extra-file"));
-    assert_eq!(again_fake.reads.borrow()[0].0, url);
+    // Open YAML button opens the local catalog.yaml.
+    click(vcx, "button-open-catalog");
+    assert_eq!(
+        fake.opened.borrow().as_slice(),
+        std::slice::from_ref(&catalog_path)
+    );
 
-    // removed, its models go
-    click(vcx, "button-remove-catalog-0");
-    assert!(!shows(vcx, "Sample extra-file"));
-    assert!(shows(vcx, "Sample extra-web"));
-    assert_eq!(kept(&places).0.catalogs, [url.to_owned()]);
+    // Manual edit followed by reload reflects the edited catalog.
+    std::fs::write(&catalog_path, extra("edited-by-user")).unwrap();
+    click(vcx, "button-reload-catalog");
+    assert!(shows(vcx, "Sample edited-by-user"));
+    assert!(!shows(vcx, "Sample from-hf"));
 }
 
 #[gpui::test]
-fn a_catalog_that_cannot_be_read_or_used_says_why_and_the_others_stay(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let places = places(dir.path());
-    let broken = dir.path().join("broken.yaml");
-    std::fs::write(&broken, "models: [\n").unwrap();
-    let fake = Rc::new(Fake::default());
-    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    type_catalog(vcx, &broken.display().to_string());
-    assert!(bounds(vcx, "trouble-catalog-0").is_some());
-    type_catalog(vcx, "https://example.com/gone.yaml");
-    let (_, reply) = fake.reads.borrow_mut().remove(0);
-    reply(Err(unread("配布元が HTTP 404 を返しました")));
-    vcx.run_until_parked();
-    assert!(shows(
-        vcx,
-        "読み込めませんでした。配布元が HTTP 404 を返しました（詳しくはログ）"
-    ));
-    // in full in the log, which opens from beside it
-    let log = layout_of(&places.default_folder).logs().join("models.log");
-    assert!(
-        std::fs::read_to_string(&log)
-            .unwrap()
-            .contains("https://example.com: 配布元が HTTP 404 を返しました: the whole story")
-    );
-    click(vcx, "button-catalog-log-1");
-    assert_eq!(fake.opened.borrow().as_slice(), std::slice::from_ref(&log));
-    // once, however often the catalogs are joined again
-    let more = dir.path().join("more.yaml");
-    std::fs::write(&more, extra("extra-more")).unwrap();
-    type_catalog(vcx, &more.display().to_string());
-    assert_eq!(
-        std::fs::read_to_string(&log)
-            .unwrap()
-            .matches("配布元が HTTP 404 を返しました: the whole story")
-            .count(),
-        1
-    );
-    assert!(shows(vcx, "Anima Turbo v1.2"), "the built-in models stay");
-    assert_eq!(kept(&places).0.catalogs.len(), 3, "kept, to be read again");
-
-    // what is no catalog entry is not taken, and typing again takes the trouble away
-    click(vcx, "catalog-field");
-    vcx.simulate_input("models.yaml");
-    keys(vcx, "enter");
-    assert!(bounds(vcx, "trouble-catalog").is_some());
-    assert_eq!(kept(&places).0.catalogs.len(), 3);
-    vcx.simulate_input("x");
-    vcx.run_until_parked();
-    assert!(bounds(vcx, "trouble-catalog").is_none());
-
-    // one that could not be read, of which nothing is known, is taken out at once
-    click(vcx, "button-remove-catalog-1");
-    assert!(bounds(vcx, "confirm-drop").is_none());
-    assert_eq!(
-        kept(&places).0.catalogs,
-        [broken.display().to_string(), more.display().to_string()]
-    );
-}
-
-/// A catalog of the model `id` loading a checkpoint of its own and the VAE of the built-in
-/// Anima models.
-fn sharing(id: &str) -> String {
-    let built_in = built_in();
-    let vae = built_in.file("vae/qwen_image_vae.safetensors").unwrap();
-    format!(
-        "\
-files:
-  checkpoints/{id}.safetensors:
-    url: https://example.com/{id}.safetensors
-    sha256: {}
-    size: 2000000000
-    role: model
-  vae/qwen_image_vae.safetensors:
-    url: {}
-    sha256: {}
-    size: {}
-    role: vae
-models:
-  - id: {id}
-    family: sdxl
-    name: Sample {id}
-    files:
-      - path: checkpoints/{id}.safetensors
-      - path: vae/qwen_image_vae.safetensors
-    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 5, sampler: euler, scheduler: normal}}
-    gacha: {{cut: 0.3}}
-",
-        "0".repeat(64),
-        vae.url,
-        vae.sha256,
-        vae.size
-    )
-}
-
-#[gpui::test]
-fn a_catalog_taken_out_with_files_of_its_models_asks_whether_they_go_too(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let places = places(dir.path());
-    let models = models_of(&places);
-    let file = dir.path().join("sharing.yaml");
-    std::fs::write(&file, sharing("sharing")).unwrap();
-    let mut catalog = built_in();
-    catalog
-        .merge(image_desk_catalog::parse(&sharing("sharing")).unwrap())
-        .unwrap();
-    fetched_already(&models, TURBO);
-    fetched_already_of(&models, &catalog, "sharing");
-    let body = shelf::place(&models, "checkpoints/sharing.safetensors");
-    let vae = shelf::place(&models, "vae/qwen_image_vae.safetensors");
-    let fake = Rc::new(Fake::default());
-    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    type_catalog(vcx, &file.display().to_string());
-    assert!(said_of(vcx, "導入済み・合計 2.25 GB"));
-
-    click(vcx, "button-remove-catalog-0");
-    assert!(bounds(vcx, "confirm-drop").is_some());
-    assert!(shows(vcx, &format!("本体: {}", body.display())));
-    assert!(shows(
-        vcx,
-        &format!("VAE: {}（Anima Turbo v1.2 が使います）", vae.display())
-    ));
-    click(vcx, "button-drop-cancel");
-    assert!(bounds(vcx, "confirm-drop").is_none());
-    assert_eq!(kept(&places).0.catalogs.len(), 1, "nothing taken out");
-
-    // the catalog alone: the files stay
-    click(vcx, "button-remove-catalog-0");
-    click(vcx, "button-drop-alone");
-    assert_eq!(kept(&places).0.catalogs, Vec::<String>::new());
-    assert!(!shows(vcx, "Sample sharing"));
-    assert!(body.exists() && vae.exists());
-
-    // and with the files: those of its models alone go
-    type_catalog(vcx, &file.display().to_string());
-    click(vcx, "button-remove-catalog-0");
-    click(vcx, "button-drop-with-files");
-    assert_eq!(kept(&places).0.catalogs, Vec::<String>::new());
-    assert!(!body.exists(), "its model's own file goes");
-    assert!(vae.exists(), "the VAE another model needs stays");
-    assert!(
-        !crate::models::shelf::Shelf::look(&models, &catalog).asked("sharing"),
-        "nor is it asked for"
-    );
-    assert!(
-        said_of(vcx, "導入済み・合計 5.67 GB"),
-        "Anima Turbo is whole"
-    );
-}
-
-#[gpui::test]
-fn a_catalog_of_the_web_is_shown_from_the_copy_read_last_while_it_cannot_be_read(
+fn refetching_asks_overwrite_confirmation_and_errors_preserve_existing_yaml(
     cx: &mut TestAppContext,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let url = "https://example.com/models.yaml";
-    let copy = crate::models::catalogs::copy_of(places.settings.parent().unwrap(), url);
+    let catalog_path = crate::models::catalogs::local_path(places.settings.parent().unwrap());
+    std::fs::create_dir_all(catalog_path.parent().unwrap()).unwrap();
+    std::fs::write(&catalog_path, extra("local-original")).unwrap();
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    type_catalog(vcx, url);
-    let (_, reply) = fake.reads.borrow_mut().remove(0);
-    reply(Ok(extra("extra-web")));
+    assert!(shows(vcx, "Sample local-original"));
+
+    // Invalid URL is refused before confirmation, and typing clears the error.
+    type_catalog(vcx, "http://example.com/not-https.yaml");
+    assert!(bounds(vcx, "trouble-catalog").is_some());
+    assert!(bounds(vcx, "confirm-catalog-overwrite").is_none());
+    vcx.simulate_input("x");
     vcx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(&copy).unwrap(), extra("extra-web"));
+    assert!(bounds(vcx, "trouble-catalog").is_none());
 
-    // the next start: shown from the copy while it is read, and when it cannot be
-    let mut next = TestAppContext::single();
-    let fake = Rc::new(Fake::default());
-    let (_, again) = open_with(&mut next, &places, Rc::clone(&fake));
-    assert!(shows(again, "Sample extra-web"));
-    assert!(shows(
-        again,
-        "読み込み中。前回読めた内容で表示しています（モデル 1 件）"
-    ));
-    let (_, reply) = fake.reads.borrow_mut().remove(0);
-    reply(Err(unread("配布元が HTTP 503 を返しました")));
-    again.run_until_parked();
-    assert!(shows(again, "Sample extra-web"));
-    assert!(shows(
-        again,
-        "読み込めませんでした。配布元が HTTP 503 を返しました（詳しくはログ）"
-    ));
-    assert!(shows(
-        again,
-        "前回読めた内容で表示しています（モデル 1 件）"
-    ));
+    // Valid custom URL when local catalog exists asks overwrite confirmation.
+    let custom = "https://example.com/custom.yaml";
+    click(vcx, "catalog-field");
+    keys(vcx, "ctrl-a backspace");
+    type_catalog(vcx, custom);
+    assert!(bounds(vcx, "confirm-catalog-overwrite").is_some());
+    assert!(fake.reads.borrow().is_empty(), "not fetched yet");
 
-    // taken out, its copy goes with it
-    click(again, "button-remove-catalog-0");
-    assert!(!copy.exists());
-    assert!(!shows(again, "Sample extra-web"));
-}
+    // Cancel keeps the existing file untouched.
+    click(vcx, "button-catalog-overwrite-cancel");
+    assert!(bounds(vcx, "confirm-catalog-overwrite").is_none());
+    assert_eq!(
+        std::fs::read_to_string(&catalog_path).unwrap(),
+        extra("local-original")
+    );
 
-#[gpui::test]
-fn a_catalog_file_is_picked_with_the_system_s_picker(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let places = places(dir.path());
-    let file = dir.path().join("picked.yaml");
-    std::fs::write(&file, extra("extra-picked")).unwrap();
-    let (_, vcx) = open(cx, &places);
-    click(vcx, "button-pick-catalog");
-    assert!(vcx.did_prompt_for_paths());
-    vcx.simulate_path_prompt_response(|options| {
-        assert!(options.files && !options.directories && !options.multiple);
-        Some(vec![file.clone()])
-    });
+    // Confirm starts download; HTTP error keeps existing file and logs full error.
+    click(vcx, "button-fetch-catalog");
+    click(vcx, "button-catalog-overwrite-go");
+    let (asked, reply) = fake.reads.borrow_mut().remove(0);
+    assert_eq!(asked, custom);
+    reply(Err(unread("配布元が HTTP 404 を返しました")));
     vcx.run_until_parked();
-    assert!(shows(vcx, "Sample extra-picked"));
+    assert!(shows(
+        vcx,
+        "カタログを取得できませんでした。配布元が HTTP 404 を返しました（詳しくはログ）"
+    ));
+    assert!(shows(vcx, "Sample local-original"));
+    let log = layout_of(&places.default_folder).logs().join("models.log");
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("配布元が HTTP 404 を返しました")
+    );
+    click(vcx, "button-catalog-log");
+    assert_eq!(fake.opened.borrow().as_slice(), std::slice::from_ref(&log));
+
+    // Confirm again with valid response overwrites local catalog.yaml.
+    click(vcx, "button-fetch-catalog");
+    click(vcx, "button-catalog-overwrite-go");
+    let (_, reply) = fake.reads.borrow_mut().remove(0);
+    reply(Ok(extra("from-custom")));
+    vcx.run_until_parked();
+    assert!(shows(vcx, "Sample from-custom"));
+    assert!(!shows(vcx, "Sample local-original"));
+
+    // Corrupting local YAML and reloading shows trouble + open/reload/log buttons, and fixing recovers.
+    std::fs::write(&catalog_path, "models: [\n").unwrap();
+    click(vcx, "button-reload-catalog");
+    assert!(bounds(vcx, "trouble-catalog-local").is_some());
+    assert!(bounds(vcx, "button-open-catalog").is_some());
+    assert!(bounds(vcx, "button-reload-catalog").is_some());
+    assert!(bounds(vcx, "button-catalog-local-log").is_some());
+    assert_eq!(
+        server_settings(&places).catalogs,
+        Vec::<String>::new(),
+        "broken catalog is not handed to server"
+    );
+    std::fs::write(&catalog_path, extra("recovered")).unwrap();
+    click(vcx, "button-reload-catalog");
+    assert!(bounds(vcx, "trouble-catalog-local").is_none());
+    assert!(shows(vcx, "Sample recovered"));
+    assert_eq!(
+        server_settings(&places).catalogs,
+        [catalog_path.display().to_string()]
+    );
 }
 
 #[gpui::test]
 fn a_fetch_ends_with_the_launcher(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     click(vcx, &format!("button-fetch-{TURBO}"));
@@ -1777,6 +1853,7 @@ fn a_fetch_ends_with_the_launcher(cx: &mut TestAppContext) {
 fn the_models_lie_inside_the_narrowest_window(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     click(vcx, &format!("button-fetch-{TURBO}"));
@@ -1787,7 +1864,9 @@ fn the_models_lie_inside_the_narrowest_window(cx: &mut TestAppContext) {
         format!("button-remove-{TURBO}"),
         format!("progress-model-{TURBO}"),
         "catalog-field".to_owned(),
-        "button-pick-catalog".to_owned(),
+        "button-fetch-catalog".to_owned(),
+        "button-open-catalog".to_owned(),
+        "button-reload-catalog".to_owned(),
         "models-free".to_owned(),
     ] {
         let at = bounds(vcx, &selector).unwrap_or_else(|| panic!("{selector} is drawn"));
@@ -1804,7 +1883,7 @@ fn server_settings(places: &Places) -> image_desk_config::Config {
 }
 
 #[gpui::test]
-fn the_server_is_told_the_comfyui_and_the_catalogs_the_launcher_lists(cx: &mut TestAppContext) {
+fn the_server_is_told_the_comfyui_and_the_local_catalog(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
     let fake = Rc::new(Fake::default());
@@ -1818,31 +1897,15 @@ fn the_server_is_told_the_comfyui_and_the_catalogs_the_launcher_lists(cx: &mut T
         "the ComfyUI on its own port, no catalogs, the models of the install folder"
     );
 
-    let file = dir.path().join("extra.yaml");
-    std::fs::write(&file, extra("extra-file")).unwrap();
-    type_catalog(vcx, &file.display().to_string());
-    assert_eq!(
-        server_settings(&places).catalogs,
-        [file.display().to_string()]
-    );
-
-    // a catalog of the web is told once a copy of it is kept
-    let url = "https://example.com/models.yaml";
-    type_catalog(vcx, url);
-    assert_eq!(server_settings(&places).catalogs.len(), 1, "never read yet");
+    click(vcx, "button-fetch-catalog");
     let (_, reply) = fake.reads.borrow_mut().remove(0);
-    reply(Ok(extra("extra-web")));
+    reply(Ok(extra("from-hf")));
     vcx.run_until_parked();
-    let copy = crate::models::catalogs::copy_of(places.settings.parent().unwrap(), url);
+    let local = crate::models::catalogs::local_path(places.settings.parent().unwrap());
     assert_eq!(
         server_settings(&places).catalogs,
-        [file.display().to_string(), copy.display().to_string()]
+        [local.display().to_string()]
     );
-
-    // taken out, they are told no more
-    click(vcx, "button-remove-catalog-1");
-    click(vcx, "button-remove-catalog-0");
-    assert_eq!(server_settings(&places).catalogs, Vec::<String>::new());
     assert!(bounds(vcx, "trouble-server-settings").is_none());
 }
 
@@ -1895,7 +1958,8 @@ fn a_server_settings_file_it_cannot_read_is_left_alone_and_told_with_its_path(
     let places = places(dir.path());
     std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
     std::fs::write(&places.server_settings, "comfyui: [\n").unwrap();
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert_eq!(
         std::fs::read_to_string(&places.server_settings).unwrap(),
         "comfyui: [\n"
@@ -1922,34 +1986,37 @@ fn a_server_settings_file_it_cannot_read_is_left_alone_and_told_with_its_path(
     let settings = server_settings(&places);
     assert_eq!(settings.comfyui, "http://127.0.0.1:8188");
     assert!(!settings.manage_models, "kept");
-    // or of the catalogs
-    let file = dir.path().join("extra.yaml");
-    std::fs::write(&file, extra("extra-file")).unwrap();
-    type_catalog(vcx, &file.display().to_string());
+    // or of the catalog
+    click(vcx, "button-fetch-catalog");
+    let (_, reply) = fake.reads.borrow_mut().remove(0);
+    reply(Ok(extra("extra-file")));
+    vcx.run_until_parked();
+    let local = crate::models::catalogs::local_path(places.settings.parent().unwrap());
     assert_eq!(
         server_settings(&places).catalogs,
-        [file.display().to_string()]
+        [local.display().to_string()]
     );
 }
 
 #[gpui::test]
-fn a_catalog_of_the_web_whose_copy_could_not_be_kept_is_not_told(cx: &mut TestAppContext) {
+fn a_catalog_that_could_not_be_saved_is_not_told_to_the_server(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    // a file where the copies would be kept
-    std::fs::create_dir_all(places.settings.parent().unwrap()).unwrap();
-    std::fs::write(places.settings.parent().unwrap().join("catalogs"), b"").unwrap();
+    // a directory where catalog.yaml would be saved
+    let blocked = crate::models::catalogs::local_path(places.settings.parent().unwrap());
+    std::fs::create_dir_all(&blocked).unwrap();
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    type_catalog(vcx, "https://example.com/models.yaml");
+    click(vcx, "button-fetch-catalog");
+    click(vcx, "button-catalog-overwrite-go");
     let (_, reply) = fake.reads.borrow_mut().remove(0);
     reply(Ok(extra("extra-web")));
     vcx.run_until_parked();
-    assert!(shows(vcx, "Sample extra-web"), "listed all the same");
+    assert!(bounds(vcx, "trouble-catalog").is_some());
     assert_eq!(
         server_settings(&places).catalogs,
         Vec::<String>::new(),
-        "the server could not start with it without the web"
+        "unsaved catalog is not told to the server"
     );
 }
 
@@ -3058,7 +3125,8 @@ fn settings_that_do_not_check_say_why_beside_their_field_and_nothing_is_kept(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
-    let (_, vcx) = open(cx, &places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     settings_view(vcx, true);
     type_into(vcx, "server-port", "70000");
     type_into(vcx, "llm-url", "192.0.2.1:8000");
@@ -3221,6 +3289,7 @@ fn a_model_of_a_text_encoder_of_some_sixteen_gigabytes_is_fetched_and_told_as_an
     const H3: &str = "minimax-h3-image";
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    seed_catalog(&places);
     let catalog = built_in();
     let h3 = catalog.models.iter().find(|model| model.id == H3).unwrap();
     let sizes: Vec<u64> = h3

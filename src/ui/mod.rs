@@ -44,11 +44,7 @@ use crate::{
     },
     folder,
     machine::{Machine, Stop, Tell},
-    models::{
-        catalogs::{Joined, Listed},
-        queue::Queue,
-        shelf::Shelf,
-    },
+    models::{catalogs::LocalState, queue::Queue, shelf::Shelf},
     settings::{Settings, ThemeChoice},
 };
 
@@ -203,15 +199,15 @@ pub struct Launcher {
     folder_trouble: Option<String>,
     /// Whether the folder picker is open.
     choosing: bool,
-    /// The catalogs the settings add, each with what became of reading it.
-    added: Vec<(String, Listed)>,
-    /// An added catalog the user is asked about before it is taken out.
-    dropping: Option<models::Dropping>,
-    /// What has been written into the log of the models of why catalogs were left out.
+    /// What has been written into the log of the models of why the catalog failed.
     logged: std::collections::BTreeSet<String>,
-    /// The built-in catalog with the added ones joined, and how each of those went.
+    /// The local catalog and how reading it went.
     catalog: Catalog,
-    joined: Vec<Joined>,
+    catalog_state: LocalState,
+    /// Whether a catalog download is under way.
+    catalog_fetching: bool,
+    /// A catalog URL waiting for overwrite confirmation because `catalog.yaml` already exists.
+    confirming_catalog: Option<String>,
     /// What the models folder holds.
     shelf: Shelf,
     /// The bytes free on the drive of the models folder, or why that is not known.
@@ -224,11 +220,9 @@ pub struct Launcher {
     fetch_generation: u64,
     /// A model whose removal the user is asked about.
     removing: Option<models::Removing>,
-    /// The field a catalog to add is typed or pasted into, why the last one could not be
-    /// added, and whether the file picker is open for one.
+    /// The URL field for fetching the catalog, and why the last fetch or input failed.
     catalog_field: Entity<text_input::TextInput>,
-    catalog_trouble: Option<String>,
-    picking_catalog: bool,
+    catalog_trouble: Option<crate::fetch::Why>,
     /// Where the server stands, what stops it, its log file and last lines, and which of its
     /// starts is heeded.
     serve: crate::server::phase::Serve,
@@ -286,13 +280,12 @@ impl Launcher {
             async {}
         });
         let theme = Theme::chosen(settings.theme, window.appearance());
-        let catalog_field = cx.new(|cx| {
-            text_input::TextInput::new("カタログの URL またはファイルのパス", "", theme, cx)
-        });
+        let catalog_field =
+            cx.new(|cx| text_input::TextInput::new("空欄で既定のカタログを取得", "", theme, cx));
         let submitted = cx.subscribe_in(
             &catalog_field,
             window,
-            |this, _, _: &text_input::Submitted, window, cx| this.add_typed_catalog(window, cx),
+            |this, _, _: &text_input::Submitted, window, cx| this.fetch_typed_catalog(window, cx),
         );
         let changed = cx.subscribe(&catalog_field, |this, _, _: &text_input::Changed, cx| {
             if this.catalog_trouble.take().is_some() {
@@ -322,11 +315,11 @@ impl Launcher {
             server_trouble: None,
             folder_trouble: None,
             choosing: false,
-            added: Vec::new(),
-            dropping: None,
             logged: std::collections::BTreeSet::new(),
             catalog: Catalog::default(),
-            joined: Vec::new(),
+            catalog_state: LocalState::Absent,
+            catalog_fetching: false,
+            confirming_catalog: None,
             shelf: Shelf::default(),
             free: Err(String::new()),
             queue: Queue::default(),
@@ -335,7 +328,6 @@ impl Launcher {
             removing: None,
             catalog_field,
             catalog_trouble: None,
-            picking_catalog: false,
             serve: crate::server::phase::Serve::default(),
             serving: None,
             serve_log: None,
@@ -352,7 +344,7 @@ impl Launcher {
             focus,
             _subscriptions: subscriptions,
         };
-        launcher.read_catalogs(cx);
+        launcher.load_local_catalog();
         launcher.look_at_folder();
         launcher.mend_update(cx);
         launcher.check_update(cx);
@@ -374,7 +366,7 @@ impl Launcher {
         self.log_file = install::last_log(&self.layout());
         self.confirming = None;
         self.removing = None;
-        self.dropping = None;
+        self.confirming_catalog = None;
         self.look_at_models();
         self.tell_server();
     }
