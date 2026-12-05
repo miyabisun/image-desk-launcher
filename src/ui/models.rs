@@ -13,7 +13,7 @@ use image_desk_catalog::{Bundle, Entry, Family, Operation};
 use super::{
     Launcher,
     theme::{FS_BODY, FS_SM, RADIUS_SM, SP_1, SP_2, SP_3, tabular},
-    view_model::{ModelFilter, bundle_meta, matches_filter, model_size_meta},
+    view_model::{ModelFilter, bundle_meta, catalog_summary, matches_filter, model_size_meta},
     widgets::{
         button, card, destructive_button, divider, field, filter_chip, note, primary_button,
         progress, quiet_button, row, section, text, trouble,
@@ -22,7 +22,7 @@ use super::{
 use crate::{
     comfyui::{
         install,
-        phase::Event as ComfyEvent,
+        phase::{Event as ComfyEvent, Phase as ComfyPhase},
         pins::optional_node,
         plan::{optional_node_installed, optional_nodes_plan},
     },
@@ -35,7 +35,7 @@ use crate::{
             Removal, Standing, bundle_installed_count, bundle_missing_entries, bundle_standing,
             bundle_to_come, bundle_total_size, standing, to_come, total, wants,
         },
-        queue::{Asked, amount, role_name},
+        queue::{Asked, amount, amounts_as, role_name},
         shelf::{self, Held, Shelf, place},
     },
     server::settings as server,
@@ -110,14 +110,102 @@ pub(super) struct Removing {
 pub(super) struct BundleNodeInstall {
     pub bundle_id: String,
     pub pending_entries: Vec<String>,
+    pub stage_index: usize,
+    pub stage_total: usize,
     pub stage_label: String,
+    pub fetched: Option<(u64, u64)>,
+    pub last_log: Option<String>,
+    pub stopping: bool,
+}
+
+impl BundleNodeInstall {
+    /// How much of the optional node install has completed, from 0 to 1.
+    #[must_use]
+    pub fn progress(&self) -> f32 {
+        let part = match self.fetched {
+            Some((done, of)) if of > 0 => {
+                let thousandths = done.min(of).saturating_mul(1000) / of;
+                #[expect(clippy::cast_precision_loss, reason = "a thousandth at most")]
+                {
+                    thousandths as f32 / 1000.
+                }
+            }
+            _ => 0.,
+        };
+        let total = self.stage_total.max(1);
+        #[expect(clippy::cast_precision_loss, reason = "stage count is small")]
+        ((self.stage_index as f32 + part) / total as f32).clamp(0., 1.)
+    }
+
+    /// Status text describing the active optional node install stage and byte progress.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        if self.stopping {
+            return "ノード導入を中止しています".to_owned();
+        }
+        let step = if self.stage_total > 0 {
+            format!(
+                "ノード導入中 {}/{} {}",
+                self.stage_index + 1,
+                self.stage_total,
+                self.stage_label
+            )
+        } else {
+            format!("ノード導入中・{}", self.stage_label)
+        };
+        match self.fetched {
+            Some((done, of)) if of > 0 => format!("{step}（{}）", amounts_as(done, of, of)),
+            _ => step,
+        }
+    }
+}
+
+/// Lifecycle-exclusive action state for a bundle row's primary slot.
+#[derive(Clone, Copy)]
+enum BundleAction {
+    Stopping,
+    Stop,
+    Install { fresh: bool },
+    Installed,
+}
+
+/// Gate decision before launching optional custom node installation for a bundle.
+enum BundleNodesGate {
+    Run,
+    SkipForModels(&'static str),
+    Refuse(&'static str),
+}
+
+/// Log file associated with a bundle failure, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BundleLog {
+    None,
+    Install,
+    Models,
+}
+
+/// Why a bundle install failed or could not start, with an optional log link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct BundleTrouble {
+    pub text: String,
+    pub log: BundleLog,
+}
+
+impl BundleTrouble {
+    fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            log: BundleLog::None,
+        }
+    }
 }
 
 /// UI and install state for catalog bundles.
 #[derive(Default)]
 pub(super) struct BundleState {
     pub expanded: std::collections::BTreeSet<String>,
-    pub trouble: std::collections::BTreeMap<String, String>,
+    pub trouble: std::collections::BTreeMap<String, BundleTrouble>,
+    pub notice: std::collections::BTreeMap<String, String>,
     pub node_install: Option<BundleNodeInstall>,
     pub node_stop: Option<Box<dyn crate::machine::Stop>>,
     pub node_generation: u64,
@@ -507,6 +595,7 @@ impl Launcher {
             return;
         }
         self.bundles.trouble.remove(bundle_id);
+        self.bundles.notice.remove(bundle_id);
 
         let missing_entries: Vec<String> =
             bundle_missing_entries(&bundle, &self.catalog, &self.shelf)
@@ -536,75 +625,164 @@ impl Launcher {
         {
             self.bundles.trouble.insert(
                 bundle_id.to_owned(),
-                format!(
+                BundleTrouble::plain(format!(
                     "空き容量が足りません: 取得に {} 要りますが、空きは {} です（{}）",
                     amount(need),
                     amount(free),
                     self.models_folder().display()
-                ),
+                )),
             );
             cx.notify();
             return;
         }
 
         if !missing_nodes.is_empty() {
-            if self.bundles.node_install.is_some() {
-                self.bundles.trouble.insert(
-                    bundle_id.to_owned(),
-                    "他のセットのカスタムノードを導入中です。完了してからお試しください。"
-                        .to_owned(),
-                );
-                cx.notify();
-                return;
-            }
-            let node_refs: Vec<&str> = missing_nodes.iter().map(String::as_str).collect();
-            let layout = self.layout();
-            let plan = match optional_nodes_plan(&layout, &node_refs) {
-                Ok(plan) => plan,
-                Err(why) => {
-                    self.bundles.trouble.insert(bundle_id.to_owned(), why);
-                    cx.notify();
-                    return;
-                }
-            };
-            self.bundles.node_generation += 1;
-            let generation = self.bundles.node_generation;
-            let first_label = plan
-                .stages
-                .first()
-                .map_or_else(|| "ノードの導入".to_owned(), |s| s.label.clone());
-            self.bundles.node_install = Some(BundleNodeInstall {
-                bundle_id: bundle_id.to_owned(),
-                pending_entries: missing_entries,
-                stage_label: first_label,
-            });
-            let (send, events) = async_channel::unbounded::<ComfyEvent>();
-            super::heed_bursts(cx, events, move |this, event, cx| {
-                if this.bundles.node_generation == generation {
-                    this.heed_bundle_nodes(&event, cx);
-                    cx.notify();
-                }
-            });
-            self.bundles.node_stop = Some(self.machine.install(
-                plan,
-                layout,
-                Arc::new(move |event| {
-                    let _ = send.try_send(event);
-                }),
-            ));
-            cx.notify();
+            self.start_bundle_nodes(bundle_id, &missing_nodes, missing_entries, cx);
             return;
         }
 
         self.enqueue_bundle_entries(bundle_id, &missing_entries, cx);
     }
 
+    /// Decides whether optional custom nodes can be installed right now, should be skipped so
+    /// model downloads can still proceed, or must be refused due to mutual exclusion.
+    fn bundle_nodes_gate(&self, has_missing_entries: bool) -> BundleNodesGate {
+        match &self.comfy.phase {
+            ComfyPhase::Absent { .. } if has_missing_entries => BundleNodesGate::SkipForModels(
+                "ComfyUI が未導入のためモデルのみ取得します。カスタムノードは ComfyUI 導入後に［残りを導入］から入れられます。",
+            ),
+            ComfyPhase::Absent { .. } => BundleNodesGate::Refuse(
+                "カスタムノードを導入するには、先に［ホーム］タブで ComfyUI を導入してください。",
+            ),
+            ComfyPhase::Outdated if has_missing_entries => BundleNodesGate::SkipForModels(
+                "ComfyUI の更新が必要なためモデルのみ取得します。カスタムノードは ComfyUI 更新後に［残りを導入］から入れられます。",
+            ),
+            ComfyPhase::Outdated => BundleNodesGate::Refuse(
+                "カスタムノードを導入するには、先に［ホーム］タブで ComfyUI を更新してください。",
+            ),
+            ComfyPhase::Starting | ComfyPhase::Running | ComfyPhase::Stopping => {
+                BundleNodesGate::Refuse(
+                    "ComfyUI の起動中はカスタムノードを導入できません。［ホーム］タブで停止してからお試しください。",
+                )
+            }
+            ComfyPhase::Installing { .. } | ComfyPhase::Removing => BundleNodesGate::Refuse(
+                "ComfyUI の導入・削除中はカスタムノードを導入できません。完了してからお試しください。",
+            ),
+            ComfyPhase::Stopped | ComfyPhase::Crashed(_)
+                if self.choosing || self.update_takes_over() =>
+            {
+                BundleNodesGate::Refuse("別の処理が完了してからカスタムノードを導入してください。")
+            }
+            ComfyPhase::Stopped | ComfyPhase::Crashed(_) if self.bundles.node_install.is_some() => {
+                BundleNodesGate::Refuse(
+                    "他のセットのカスタムノードを導入中です。完了してからお試しください。",
+                )
+            }
+            ComfyPhase::Stopped | ComfyPhase::Crashed(_) => BundleNodesGate::Run,
+        }
+    }
+
+    /// Starts optional custom node installation for `bundle_id` when ComfyUI is installed and
+    /// idle, skips nodes with guidance when ComfyUI is absent/outdated and models can still be
+    /// downloaded, or records a mutual-exclusion error when ComfyUI is busy.
+    fn start_bundle_nodes(
+        &mut self,
+        bundle_id: &str,
+        missing_nodes: &[String],
+        missing_entries: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match self.bundle_nodes_gate(!missing_entries.is_empty()) {
+            BundleNodesGate::SkipForModels(notice) => {
+                self.bundles
+                    .notice
+                    .insert(bundle_id.to_owned(), notice.to_owned());
+                self.enqueue_bundle_entries(bundle_id, &missing_entries, cx);
+                return;
+            }
+            BundleNodesGate::Refuse(why) => {
+                self.bundles
+                    .trouble
+                    .insert(bundle_id.to_owned(), BundleTrouble::plain(why));
+                cx.notify();
+                return;
+            }
+            BundleNodesGate::Run => {}
+        }
+        let node_refs: Vec<&str> = missing_nodes.iter().map(String::as_str).collect();
+        let layout = self.layout();
+        let plan = match optional_nodes_plan(&layout, &node_refs) {
+            Ok(plan) => plan,
+            Err(why) => {
+                self.bundles
+                    .trouble
+                    .insert(bundle_id.to_owned(), BundleTrouble::plain(why));
+                cx.notify();
+                return;
+            }
+        };
+        self.confirming = None;
+        self.bundles.node_generation += 1;
+        let generation = self.bundles.node_generation;
+        let stage_total = plan.stages.len();
+        let first_label = plan
+            .stages
+            .first()
+            .map_or_else(|| "ノードの導入".to_owned(), |s| s.label.clone());
+        self.bundles.node_install = Some(BundleNodeInstall {
+            bundle_id: bundle_id.to_owned(),
+            pending_entries: missing_entries,
+            stage_index: 0,
+            stage_total,
+            stage_label: first_label,
+            fetched: None,
+            last_log: None,
+            stopping: false,
+        });
+        let (send, events) = async_channel::unbounded::<ComfyEvent>();
+        super::heed_bursts(cx, events, move |this, event, cx| {
+            if this.bundles.node_generation == generation {
+                this.heed_bundle_nodes(&event, cx);
+                cx.notify();
+            }
+        });
+        self.bundles.node_stop = Some(self.machine.install(
+            plan,
+            layout,
+            Arc::new(move |event| {
+                let _ = send.try_send(event);
+            }),
+        ));
+        cx.notify();
+    }
+
     /// Handles progress and completion of optional custom node installation for a bundle.
     fn heed_bundle_nodes(&mut self, event: &ComfyEvent, cx: &mut Context<Self>) {
         match event {
-            ComfyEvent::Stage { label, .. } => {
+            ComfyEvent::Stage {
+                index,
+                total,
+                label,
+            } => {
                 if let Some(job) = &mut self.bundles.node_install {
+                    job.stage_index = *index;
+                    job.stage_total = *total;
                     job.stage_label.clone_from(label);
+                    job.fetched = None;
+                    job.last_log = None;
+                }
+            }
+            ComfyEvent::Fetched { done, total } => {
+                if let Some(job) = &mut self.bundles.node_install {
+                    job.fetched = Some((*done, *total));
+                }
+            }
+            ComfyEvent::Log(line) => {
+                let trimmed = line.trim();
+                if !trimmed.is_empty()
+                    && let Some(job) = &mut self.bundles.node_install
+                {
+                    job.last_log = Some(trimmed.to_owned());
                 }
             }
             ComfyEvent::InstallEnded(outcome) => {
@@ -618,15 +796,17 @@ impl Launcher {
                     }
                     Outcome::Stopped => {}
                     Outcome::Failed(why) => {
-                        self.bundles.trouble.insert(job.bundle_id, why.clone());
+                        self.bundles.trouble.insert(
+                            job.bundle_id,
+                            BundleTrouble {
+                                text: format!("カスタムノードを導入できませんでした: {why}"),
+                                log: BundleLog::Install,
+                            },
+                        );
                     }
                 }
             }
-            ComfyEvent::Fetched { .. }
-            | ComfyEvent::Log(_)
-            | ComfyEvent::Answered
-            | ComfyEvent::Exited(_)
-            | ComfyEvent::Removed(_) => {}
+            ComfyEvent::Answered | ComfyEvent::Exited(_) | ComfyEvent::Removed(_) => {}
         }
     }
 
@@ -637,24 +817,22 @@ impl Launcher {
         entry_ids: &[String],
         cx: &mut Context<Self>,
     ) {
-        let mut first_now: Option<String> = None;
+        let mut ready = Vec::with_capacity(entry_ids.len());
         for id in entry_ids {
-            if self.catalog.entry(id).is_none() {
+            if self.catalog.entry(id).is_none() || self.queue.busy(id) {
                 continue;
             }
             if let Err(why) = shelf::ask(&self.models_folder(), id) {
                 self.bundles.trouble.insert(
                     bundle_id.to_owned(),
-                    format!("取得を始められませんでした: {why}"),
+                    BundleTrouble::plain(format!("取得を始められませんでした: {why}")),
                 );
                 break;
             }
-            if self.queue.ask(id) == Asked::Now && first_now.is_none() {
-                first_now = Some(id.clone());
-            }
+            ready.push(id.as_str());
         }
-        if let Some(id) = first_now {
-            self.begin_fetch(id, cx);
+        if let Some(first) = self.queue.ask_many(ready) {
+            self.begin_fetch(first, cx);
         }
         self.look_at_models();
         cx.notify();
@@ -662,14 +840,14 @@ impl Launcher {
 
     /// Stops an in-progress bundle install (optional node install and/or queued model fetches).
     fn stop_bundle(&mut self, bundle_id: &str, cx: &mut Context<Self>) {
-        if self
-            .bundles
-            .node_install
-            .as_ref()
-            .is_some_and(|job| job.bundle_id == bundle_id)
-            && let Some(stop) = &self.bundles.node_stop
+        if let Some(job) = &mut self.bundles.node_install
+            && job.bundle_id == bundle_id
+            && !job.stopping
         {
-            stop.stop();
+            job.stopping = true;
+            if let Some(stop) = &self.bundles.node_stop {
+                stop.stop();
+            }
         }
         let entries: Vec<String> = self
             .catalog
@@ -693,7 +871,8 @@ impl Launcher {
     ) -> impl IntoElement + use<> {
         let has_catalog_entries = !self.catalog.models.is_empty()
             || !self.catalog.tools.is_empty()
-            || !self.catalog.controlnets.is_empty();
+            || !self.catalog.controlnets.is_empty()
+            || !self.catalog.bundles.is_empty();
         let free = match &self.free {
             Ok(free) => format!("空き容量 {}", amount(*free)),
             Err(why) => format!("空き容量不明: {why}"),
@@ -932,18 +1111,12 @@ impl Launcher {
                 .child(note(theme, MODELS_NOTE))
                 .into_any_element(),
             LocalState::Loaded => {
-                let summary = if self.catalog.tools.is_empty() {
-                    format!(
-                        "カタログ取得済み（モデル {} 件）",
-                        self.catalog.models.len()
-                    )
-                } else {
-                    format!(
-                        "カタログ取得済み（モデル {} 件・道具 {} 件）",
-                        self.catalog.models.len(),
-                        self.catalog.tools.len()
-                    )
-                };
+                let summary = catalog_summary(
+                    self.catalog.models.len(),
+                    self.catalog.controlnets.len(),
+                    self.catalog.tools.len(),
+                    self.catalog.bundles.len(),
+                );
                 let [open, reload] = self.catalog_file_buttons(theme, cx);
                 let toggle = quiet_button(
                     theme,
@@ -959,13 +1132,16 @@ impl Launcher {
                     this.open.catalog_url = !this.open.catalog_url;
                     cx.notify();
                 }));
-                row()
-                    .justify_between()
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(SP_2)
                     .child(
                         div()
                             .text_size(FS_SM)
                             .font_features(tabular())
                             .font_weight(FontWeight::MEDIUM)
+                            .line_height(relative(1.5))
                             .text_color(theme.on_surface)
                             .child(text(summary)),
                     )
@@ -1122,57 +1298,92 @@ impl Launcher {
     /// Single lifecycle-exclusive action button for a bundle row (or `None` when fully installed).
     fn bundle_action_button(
         id: &str,
-        busy: bool,
-        fully_installed: bool,
-        fresh: bool,
+        action: BundleAction,
         theme: &super::Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if busy {
-            let id_click = id.to_owned();
-            Some(
-                button(theme, &format!("bundle-stop-{id}"), "中止", true)
-                    .on_click(cx.listener(move |this, _, _, cx| this.stop_bundle(&id_click, cx)))
-                    .into_any_element(),
-            )
-        } else if fully_installed {
-            None
-        } else {
-            let label = if fresh {
-                "セットを導入"
-            } else {
-                "残りを導入"
-            };
-            let id_click = id.to_owned();
-            Some(
-                button(theme, &format!("bundle-install-{id}"), label, true)
-                    .on_click(cx.listener(move |this, _, _, cx| this.install_bundle(&id_click, cx)))
-                    .into_any_element(),
-            )
+        match action {
+            BundleAction::Stopping => Some(
+                button(theme, &format!("bundle-stop-{id}"), "中止中…", false).into_any_element(),
+            ),
+            BundleAction::Stop => {
+                let id_click = id.to_owned();
+                Some(
+                    button(theme, &format!("bundle-stop-{id}"), "中止", true)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.stop_bundle(&id_click, cx)),
+                        )
+                        .into_any_element(),
+                )
+            }
+            BundleAction::Installed => None,
+            BundleAction::Install { fresh } => {
+                let label = if fresh {
+                    "セットを導入"
+                } else {
+                    "残りを導入"
+                };
+                let id_click = id.to_owned();
+                Some(
+                    button(theme, &format!("bundle-install-{id}"), label, true)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.install_bundle(&id_click, cx)),
+                        )
+                        .into_any_element(),
+                )
+            }
         }
     }
 
-    /// A uniform 2-row bundle item inside the bundles card, with optional inline breakdown.
-    fn bundle_item(
+    /// Progress (0..=1) of an active bundle node install or model download, if busy.
+    fn bundle_progress(
         &self,
         bundle: &Bundle,
-        theme: &super::Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let id = bundle.id.clone();
+        node_job: Option<&BundleNodeInstall>,
+        busy: bool,
+        installed: usize,
+        total_entries: usize,
+    ) -> Option<f32> {
+        if let Some(job) = node_job {
+            return Some(job.progress());
+        }
+        if !busy {
+            return None;
+        }
+        let active = bundle
+            .entries
+            .iter()
+            .find_map(|entry_id| self.queue.progress(entry_id))
+            .unwrap_or(0.);
+        let denom = total_entries.max(1);
+        #[expect(clippy::cast_precision_loss, reason = "bundle entry count is small")]
+        Some(((installed as f32 + active) / denom as f32).clamp(0., 1.))
+    }
+
+    /// Computes the status summary, primary action, and optional progress for a bundle row.
+    fn bundle_row_state(
+        &self,
+        bundle: &Bundle,
+        node_job: Option<&BundleNodeInstall>,
+        missing_nodes: usize,
+    ) -> (String, BundleAction, Option<f32>) {
         let st = bundle_standing(bundle, &self.catalog, &self.shelf);
         let (installed, total_entries) = bundle_installed_count(bundle, &self.catalog, &self.shelf);
-        let missing_nodes = self.bundle_missing_nodes(bundle);
-        let node_job = self
-            .bundles
-            .node_install
-            .as_ref()
-            .filter(|job| job.bundle_id == id);
         let busy = self.bundle_is_busy(bundle);
-        let fully_installed = st == Standing::Installed && missing_nodes.is_empty();
-
+        let stopping = node_job.map_or_else(
+            || {
+                busy && bundle
+                    .entries
+                    .iter()
+                    .filter(|entry_id| self.queue.busy(entry_id))
+                    .all(|entry_id| !self.queue.can_stop(entry_id))
+            },
+            |job| job.stopping,
+        );
         let meta = if let Some(job) = node_job {
-            format!("ノード導入中・{}", job.stage_label)
+            job.detail()
+        } else if busy && stopping {
+            format!("中止しています ({installed}/{total_entries})")
         } else if busy {
             format!("取得中 ({installed}/{total_entries})")
         } else {
@@ -1182,13 +1393,59 @@ impl Launcher {
                 total_entries,
                 bundle_total_size(bundle, &self.catalog),
                 bundle_to_come(bundle, &self.catalog, &self.shelf),
-                missing_nodes.len(),
+                missing_nodes,
             )
         };
+        let action = if busy && stopping {
+            BundleAction::Stopping
+        } else if busy {
+            BundleAction::Stop
+        } else if st == Standing::Installed && missing_nodes == 0 {
+            BundleAction::Installed
+        } else {
+            BundleAction::Install {
+                fresh: st == Standing::Absent && missing_nodes == bundle.nodes.len(),
+            }
+        };
+        let progress_value = self.bundle_progress(bundle, node_job, busy, installed, total_entries);
+        (meta, action, progress_value)
+    }
 
-        let fresh = st == Standing::Absent && missing_nodes.len() == bundle.nodes.len();
-        let action = Self::bundle_action_button(&id, busy, fully_installed, fresh, theme, cx);
+    /// A uniform 2-row bundle item inside the bundles card, with progress bar, failure/log links,
+    /// and optional inline breakdown.
+    fn bundle_item(
+        &self,
+        bundle: &Bundle,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = bundle.id.clone();
+        let missing_nodes = self.bundle_missing_nodes(bundle).len();
+        let node_job = self
+            .bundles
+            .node_install
+            .as_ref()
+            .filter(|job| job.bundle_id == id);
+        let (meta, action_kind, progress_value) =
+            self.bundle_row_state(bundle, node_job, missing_nodes);
 
+        let node_log = node_job.and_then(|job| job.last_log.clone()).map(|line| {
+            let selector = format!("bundle-log-{id}");
+            div()
+                .debug_selector(move || selector.clone())
+                .child(note(theme, line))
+        });
+        let notice = (missing_nodes > 0)
+            .then(|| self.bundles.notice.get(&id).cloned())
+            .flatten()
+            .map(|msg| {
+                let selector = format!("bundle-notice-{id}");
+                div()
+                    .debug_selector(move || selector.clone())
+                    .child(note(theme, msg))
+            });
+
+        let action = Self::bundle_action_button(&id, action_kind, theme, cx);
         let expanded = self.bundles.expanded.contains(&id);
         let id_toggle = id.clone();
         let toggle = quiet_button(
@@ -1203,13 +1460,6 @@ impl Launcher {
             }
             cx.notify();
         }));
-
-        let breakdown = expanded.then(|| self.bundle_breakdown(bundle, theme));
-        let err = self
-            .bundles
-            .trouble
-            .get(&id)
-            .map(|msg| trouble(theme, &format!("bundle-{id}"), msg.clone()));
 
         div()
             .id(SharedString::from(format!("bundle-{id}")))
@@ -1246,8 +1496,93 @@ impl Launcher {
                     .text_color(theme.muted)
                     .child(text(meta)),
             )
-            .children(err)
-            .children(breakdown)
+            .children(progress_value.map(|done| progress(theme, &format!("bundle-{id}"), done)))
+            .children(node_log)
+            .children(notice)
+            .children(self.bundle_trouble(bundle, theme, cx))
+            .children(expanded.then(|| self.bundle_breakdown(bundle, theme)))
+    }
+
+    /// Failure message (and log action when backed by `install.log` or `models.log`) for `bundle`,
+    /// covering both bundle-level failures and per-entry model download failures.
+    fn bundle_trouble(
+        &self,
+        bundle: &Bundle,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let resolved = if let Some(bt) = self.bundles.trouble.get(&bundle.id) {
+            bt.clone()
+        } else {
+            let mut lines = Vec::new();
+            let mut logged = false;
+            for entry_id in &bundle.entries {
+                if let Some(why) = self.queue.trouble(entry_id) {
+                    let name = self
+                        .catalog
+                        .entry(entry_id)
+                        .map_or(entry_id.as_str(), |entry| entry.name);
+                    lines.push(format!("{name}: {}", why.text));
+                    logged |= why.logged;
+                }
+            }
+            if lines.is_empty() {
+                return None;
+            }
+            BundleTrouble {
+                text: lines.join(" / "),
+                log: if logged {
+                    BundleLog::Models
+                } else {
+                    BundleLog::None
+                },
+            }
+        };
+
+        let trouble_id = format!("bundle-{}", bundle.id);
+        let log_button = match resolved.log {
+            BundleLog::None => None,
+            BundleLog::Install => Some(
+                quiet_button(
+                    theme,
+                    &format!("bundle-log-{}", bundle.id),
+                    "install.log を開く",
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.machine.open(&this.install_log(), cx);
+                })),
+            ),
+            BundleLog::Models => Some(
+                quiet_button(
+                    theme,
+                    &format!("bundle-log-{}", bundle.id),
+                    "models.log を開く",
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.machine.open(&this.models_log(), cx);
+                })),
+            ),
+        };
+
+        let Some(log_btn) = log_button else {
+            return Some(trouble(theme, &trouble_id, resolved.text).into_any_element());
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(SP_1)
+                .child(trouble(
+                    theme,
+                    &trouble_id,
+                    format!("{}（詳しくはログ）", resolved.text),
+                ))
+                .child(log_btn)
+                .into_any_element(),
+        )
     }
 
     /// Inline breakdown panel showing the models/tools/ControlNets and custom nodes in `bundle`.
@@ -1525,6 +1860,11 @@ impl Launcher {
     /// The log the fetches of models write what they did and their failures in full to.
     fn models_log(&self) -> PathBuf {
         self.layout().logs().join("models.log")
+    }
+
+    /// The log ComfyUI and optional custom node installs write to.
+    fn install_log(&self) -> PathBuf {
+        self.layout().logs().join("install.log")
     }
 
     /// The question before a model is removed: what goes, what stays and who needs it, and the

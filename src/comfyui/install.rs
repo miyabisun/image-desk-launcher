@@ -66,6 +66,23 @@ pub fn install(
             return Outcome::Failed(why);
         }
     }
+    // Re-running `comfyui` clears `custom_nodes/`; re-running `venv` clears `venv/`.
+    // Drop optional node marks that lived there so wiped nodes are not treated as installed.
+    let clears_comfyui = pending.iter().any(|&i| plan.stages[i].id == "comfyui");
+    let clears_venv = pending.iter().any(|&i| plan.stages[i].id == "venv");
+    if clears_comfyui || clears_venv {
+        for opt in &super::pins::OPTIONAL_NODES {
+            if clears_comfyui && let Err(why) = gone(&layout.marks().join(opt.node.name)) {
+                return Outcome::Failed(why);
+            }
+            if clears_venv
+                && opt.packages_lock.is_some()
+                && let Err(why) = gone(&layout.marks().join(opt.packages_stage_id))
+            {
+                return Outcome::Failed(why);
+            }
+        }
+    }
     let total = plan.stages.len();
     let fetcher = match Fetcher::new() {
         Ok(fetcher) => fetcher,
@@ -840,5 +857,32 @@ fi
             .set_modified(at(2_100_000_000))
             .unwrap();
         assert_eq!(last_log(&desk.layout), Some(logs.join("comfyui.log")));
+    }
+
+    #[test]
+    fn redoing_comfyui_or_venv_drops_optional_node_marks() {
+        let desk = desk(&[("python", &[]), ("venv", &["python"])]);
+        assert_eq!(desk.install().0, Outcome::Done);
+
+        let node_mark = desk.layout.marks().join("ComfyUI-SAM3DBody");
+        let pkg_mark = desk.layout.marks().join("packages-ComfyUI-SAM3DBody");
+        std::fs::write(&node_mark, "node mark").unwrap();
+        std::fs::write(&pkg_mark, "pkg mark").unwrap();
+
+        // Redoing `comfyui` wipes custom_nodes/ -> node mark is dropped, package mark stays.
+        std::fs::remove_file(desk.layout.marks().join("comfyui")).unwrap();
+        assert_eq!(desk.install().0, Outcome::Done);
+        assert!(
+            !node_mark.exists(),
+            "comfyui redo clears optional node mark"
+        );
+        assert!(pkg_mark.exists(), "venv was untouched");
+
+        // Redoing `venv` wipes venv/ -> package mark is dropped, node mark stays.
+        std::fs::write(&node_mark, "node mark").unwrap();
+        std::fs::remove_file(desk.layout.marks().join("venv")).unwrap();
+        assert_eq!(desk.install().0, Outcome::Done);
+        assert!(node_mark.exists(), "comfyui was untouched");
+        assert!(!pkg_mark.exists(), "venv redo clears optional package mark");
     }
 }

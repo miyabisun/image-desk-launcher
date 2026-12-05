@@ -192,7 +192,7 @@ impl Launcher {
     /// Readiness of ComfyUI, the server, whether any model is usable, and the combined `Board`.
     fn readiness(&self) -> (Ready, Ready, bool, crate::server::board::Board) {
         let comfyui = match &self.comfy.phase {
-            _ if self.update_takes_over() => Ready::Busy,
+            _ if self.update_takes_over() || self.bundle_nodes_busy() => Ready::Busy,
             ComfyPhase::Absent { .. } => Ready::Absent,
             ComfyPhase::Outdated => Ready::Outdated,
             ComfyPhase::Stopped | ComfyPhase::Crashed(_) => Ready::Startable,

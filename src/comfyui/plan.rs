@@ -287,13 +287,30 @@ pub fn plan_of(layout: &Layout, pins: &Pins) -> Plan {
     Plan { stages }
 }
 
-/// Builds an install plan for the requested optional custom nodes (`node_ids`) into `layout`.
+/// Builds an install plan for the requested optional custom nodes (`node_ids`) into `layout`,
+/// pinned to the current `comfyui` and `venv` stage marks.
 ///
 /// # Errors
 ///
 /// Tells when a requested node is unknown or unavailable on Windows (e.g. missing binary wheels),
 /// without affecting any other node's lock.
 pub fn optional_nodes_plan(layout: &Layout, node_ids: &[&str]) -> Result<Plan, String> {
+    optional_nodes_plan_of(layout, &PINS, node_ids)
+}
+
+/// Builds an install plan for the requested optional custom nodes (`node_ids`) into `layout`
+/// against `pins`, embedding the `comfyui` and `venv` stage mark hashes so updates or venv
+/// recreation invalidate wiped optional nodes.
+///
+/// # Errors
+///
+/// Tells when a requested node is unknown or unavailable on Windows (e.g. missing binary wheels),
+/// without affecting any other node's lock.
+pub fn optional_nodes_plan_of(
+    layout: &Layout,
+    pins: &Pins,
+    node_ids: &[&str],
+) -> Result<Plan, String> {
     let mut resolved: Vec<&'static OptionalNode> = Vec::with_capacity(node_ids.len());
     for id in node_ids {
         let Some(opt) = optional_node(id) else {
@@ -308,6 +325,9 @@ pub fn optional_nodes_plan(layout: &Layout, node_ids: &[&str]) -> Result<Plan, S
             resolved.push(opt);
         }
     }
+    let base = plan_of(layout, pins);
+    let comfyui_hash = sha256(&base.mark_of("comfyui").unwrap_or_default());
+    let venv_hash = sha256(&base.mark_of("venv").unwrap_or_default());
     let python = layout.python().into_os_string();
     let mut stages = Vec::new();
     for opt in resolved {
@@ -315,7 +335,11 @@ pub fn optional_nodes_plan(layout: &Layout, node_ids: &[&str]) -> Result<Plan, S
         let (label, pin, work) = match opt.node.origin {
             Origin::Fetched(archive) => (
                 format!("{} の取得", opt.node.name),
-                format!("{} {}", opt.node.name, pinned(&archive)),
+                format!(
+                    "{} {} comfyui:{comfyui_hash}",
+                    opt.node.name,
+                    pinned(&archive)
+                ),
                 Work::Unpack {
                     archive,
                     pick: Pick::Tree,
@@ -325,7 +349,7 @@ pub fn optional_nodes_plan(layout: &Layout, node_ids: &[&str]) -> Result<Plan, S
             Origin::Carried(files) => (
                 format!("{} の配置", opt.node.name),
                 format!(
-                    "{} carried sha256:{}",
+                    "{} carried sha256:{} comfyui:{comfyui_hash}",
                     opt.node.name,
                     opt.node.origin.checksum()
                 ),
@@ -355,7 +379,11 @@ pub fn optional_nodes_plan(layout: &Layout, node_ids: &[&str]) -> Result<Plan, S
             stages.push(Stage {
                 id: opt.packages_stage_id,
                 label: format!("{} が使うパッケージの導入", opt.node.name),
-                pin: format!("{} packages lock sha256:{}", opt.node.name, sha256(lock)),
+                pin: format!(
+                    "{} packages lock sha256:{} venv:{venv_hash}",
+                    opt.node.name,
+                    sha256(lock)
+                ),
                 after: &[],
                 clears: None,
                 work: Work::Uv {
@@ -368,14 +396,50 @@ pub fn optional_nodes_plan(layout: &Layout, node_ids: &[&str]) -> Result<Plan, S
     Ok(Plan { stages })
 }
 
-/// Whether optional custom node `id` is installed in `layout` according to its stage marks.
+/// Whether optional custom node `id` is installed in `layout` according to its stage marks and
+/// the `comfyui` / `venv` marks it depends on.
 #[must_use]
 pub fn optional_node_installed(
     layout: &Layout,
     id: &str,
     kept: impl Fn(&str) -> Option<String>,
 ) -> bool {
-    optional_nodes_plan(layout, &[id]).is_ok_and(|plan| plan.pending(kept).is_empty())
+    optional_node_installed_of(layout, &PINS, id, kept)
+}
+
+/// Whether optional custom node `id` is installed in `layout` for `pins`, requiring matching
+/// `comfyui` (and `venv` when the node installs packages) base stage marks as well as the node's
+/// own stage marks.
+#[must_use]
+pub fn optional_node_installed_of(
+    layout: &Layout,
+    pins: &Pins,
+    id: &str,
+    kept: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let Ok(opt_plan) = optional_nodes_plan_of(layout, pins, &[id]) else {
+        return false;
+    };
+    let base = plan_of(layout, pins);
+    let comfyui_ok = base
+        .mark_of("comfyui")
+        .is_some_and(|mark| kept("comfyui").as_deref() == Some(mark.as_str()));
+    if !comfyui_ok {
+        return false;
+    }
+    let needs_venv = opt_plan
+        .stages
+        .iter()
+        .any(|stage| matches!(stage.work, Work::Uv { .. }));
+    if needs_venv {
+        let venv_ok = base
+            .mark_of("venv")
+            .is_some_and(|mark| kept("venv").as_deref() == Some(mark.as_str()));
+        if !venv_ok {
+            return false;
+        }
+    }
+    opt_plan.pending(kept).is_empty()
 }
 
 /// The stages that fetch and unpack: uv, ComfyUI and its custom nodes.
@@ -561,6 +625,12 @@ impl Plan {
                 mark
             },
         )
+    }
+
+    /// The mark of the stage named `id`, if present in this plan.
+    #[must_use]
+    pub fn mark_of(&self, id: &str) -> Option<String> {
+        self.position(id).map(|index| self.mark(index))
     }
 
     fn position(&self, id: &str) -> Option<usize> {
@@ -1434,14 +1504,150 @@ mod tests {
             "ComfyUI-SAM3DBody",
             |_| None
         ));
-        assert!(optional_node_installed(
+        // Without comfyui and venv marks, optional node marks alone do not count as installed.
+        let opt_only = done(&opt);
+        assert!(!optional_node_installed(
             &layout,
             "ComfyUI-SAM3DBody",
-            done(&opt)
+            &opt_only
+        ));
+        let base_marks = done(&default_plan);
+        let both = |id: &str| base_marks(id).or_else(|| opt_only(id));
+        assert!(optional_node_installed(&layout, "ComfyUI-SAM3DBody", both));
+        assert!(optional_node_installed(
+            &layout,
+            "ComfyUI_Make-It-Animatable",
+            both
         ));
 
         // Unknown node fails cleanly with an explicit reason.
         let err = optional_nodes_plan(&layout, &["ComfyUI-NoSuchNode"]).unwrap_err();
         assert!(err.contains("ComfyUI-NoSuchNode"), "{err}");
+    }
+
+    #[test]
+    fn optional_nodes_require_matching_comfyui_and_venv_marks() {
+        let layout = linux();
+        let base_marks = done(&plan(&layout));
+        let opt_marks = done(
+            &optional_nodes_plan(
+                &layout,
+                &["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
+            )
+            .unwrap(),
+        );
+        let all = |id: &str| base_marks(id).or_else(|| opt_marks(id));
+        assert!(optional_node_installed(&layout, "ComfyUI-SAM3DBody", all));
+
+        // Missing comfyui mark invalidates both nodes.
+        let no_comfyui = |id: &str| (id != "comfyui").then(|| all(id)).flatten();
+        assert!(!optional_node_installed(
+            &layout,
+            "ComfyUI-SAM3DBody",
+            no_comfyui
+        ));
+        assert!(!optional_node_installed(
+            &layout,
+            "ComfyUI_Make-It-Animatable",
+            no_comfyui
+        ));
+
+        // Missing venv mark invalidates package-using nodes, but not pure-file nodes.
+        let no_venv = |id: &str| (id != "venv").then(|| all(id)).flatten();
+        assert!(!optional_node_installed(
+            &layout,
+            "ComfyUI-SAM3DBody",
+            no_venv
+        ));
+        assert!(optional_node_installed(
+            &layout,
+            "ComfyUI_Make-It-Animatable",
+            no_venv
+        ));
+    }
+
+    #[test]
+    fn optional_nodes_require_reinstall_after_comfyui_update_or_venv_recreation() {
+        let layout = linux();
+        let opt_marks = done(
+            &optional_nodes_plan(
+                &layout,
+                &["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
+            )
+            .unwrap(),
+        );
+
+        // Updating ComfyUI pin invalidates node unpack stages (even after base comfyui updates).
+        let updated_comfy = Pins {
+            comfyui_version: "v0.48.0",
+            comfyui: Archive {
+                url: "https://example.com/v0.48.0.zip",
+                ..PINS.comfyui
+            },
+            ..PINS
+        };
+        let base_updated_comfy = done(&plan_of(&layout, &updated_comfy));
+        let after_comfy_update = |id: &str| base_updated_comfy(id).or_else(|| opt_marks(id));
+        let opt_after_comfy = optional_nodes_plan_of(
+            &layout,
+            &updated_comfy,
+            &["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
+        )
+        .unwrap();
+        assert_eq!(
+            named(
+                &opt_after_comfy,
+                &opt_after_comfy.pending(after_comfy_update)
+            ),
+            ["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
+            "node archives must unpack again; unchanged venv packages stay done"
+        );
+        assert!(!optional_node_installed_of(
+            &layout,
+            &updated_comfy,
+            "ComfyUI-SAM3DBody",
+            after_comfy_update
+        ));
+
+        // Updating Python pin (recreating venv) invalidates optional package stages.
+        let updated_python = Pins {
+            python: "3.12.15",
+            ..PINS
+        };
+        let base_updated_python = done(&plan_of(&layout, &updated_python));
+        let after_venv_update = |id: &str| base_updated_python(id).or_else(|| opt_marks(id));
+        let opt_after_venv = optional_nodes_plan_of(
+            &layout,
+            &updated_python,
+            &["ComfyUI-SAM3DBody", "ComfyUI_Make-It-Animatable"],
+        )
+        .unwrap();
+        assert_eq!(
+            named(&opt_after_venv, &opt_after_venv.pending(after_venv_update)),
+            ["packages-ComfyUI-SAM3DBody"],
+            "venv recreation requires reinstalling optional packages"
+        );
+        assert!(!optional_node_installed_of(
+            &layout,
+            &updated_python,
+            "ComfyUI-SAM3DBody",
+            after_venv_update
+        ));
+        assert!(optional_node_installed_of(
+            &layout,
+            &updated_python,
+            "ComfyUI_Make-It-Animatable",
+            after_venv_update
+        ));
+
+        // Moving to another install folder changes the venv mark too.
+        let elsewhere = Layout::new(PathBuf::from("/elsewhere"), System::Unix);
+        let base_elsewhere = done(&plan(&elsewhere));
+        let after_move = |id: &str| base_elsewhere(id).or_else(|| opt_marks(id));
+        assert!(!optional_node_installed(
+            &elsewhere,
+            "ComfyUI-SAM3DBody",
+            after_move
+        ));
     }
 }

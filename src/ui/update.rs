@@ -82,12 +82,13 @@ impl Launcher {
     }
 
     /// Whether something goes on that an update would cut off: an install or uninstall of
-    /// ComfyUI, or a fetch of a model.
+    /// ComfyUI, an optional node install, or a fetch of a model.
     pub(super) fn update_holds(&self) -> bool {
         matches!(
             self.comfy.phase,
             ComfyPhase::Installing { .. } | ComfyPhase::Removing
         ) || self.fetching.is_some()
+            || self.bundle_nodes_busy()
     }
 
     /// Whether an update has taken the launcher over: ComfyUI and the server are not started

@@ -260,6 +260,26 @@ pub fn model_size_meta(standing: Standing, total: u64, to_come: u64) -> String {
     }
 }
 
+/// Formats the loaded catalog summary counts, omitting zero-count optional categories
+/// (while always showing the model count when everything else is empty).
+#[must_use]
+pub fn catalog_summary(models: usize, controlnets: usize, tools: usize, bundles: usize) -> String {
+    let mut parts = Vec::with_capacity(4);
+    if models > 0 || (controlnets == 0 && tools == 0 && bundles == 0) {
+        parts.push(format!("モデル {models} 件"));
+    }
+    if controlnets > 0 {
+        parts.push(format!("ControlNet {controlnets} 件"));
+    }
+    if tools > 0 {
+        parts.push(format!("道具 {tools} 件"));
+    }
+    if bundles > 0 {
+        parts.push(format!("機能セット {bundles} 件"));
+    }
+    format!("カタログ取得済み（{}）", parts.join("・"))
+}
+
 /// Formats a bundle's idle status and deduplicated tabular size metadata.
 #[must_use]
 pub fn bundle_meta(
@@ -596,6 +616,30 @@ mod tests {
             bundle_meta(Standing::Installed, 1, 1, total, 0, 2),
             "一部導入（ノード未導入 2 件）・合計 7.50 GB",
             "models present but optional nodes missing"
+        );
+    }
+
+    #[test]
+    fn catalog_summary_includes_present_controlnets_tools_and_bundles() {
+        assert_eq!(
+            catalog_summary(1, 0, 0, 0),
+            "カタログ取得済み（モデル 1 件）"
+        );
+        assert_eq!(
+            catalog_summary(2, 0, 1, 0),
+            "カタログ取得済み（モデル 2 件・道具 1 件）"
+        );
+        assert_eq!(
+            catalog_summary(2, 3, 1, 2),
+            "カタログ取得済み（モデル 2 件・ControlNet 3 件・道具 1 件・機能セット 2 件）"
+        );
+        assert_eq!(
+            catalog_summary(0, 2, 1, 2),
+            "カタログ取得済み（ControlNet 2 件・道具 1 件・機能セット 2 件）"
+        );
+        assert_eq!(
+            catalog_summary(0, 0, 0, 0),
+            "カタログ取得済み（モデル 0 件）"
         );
     }
 }

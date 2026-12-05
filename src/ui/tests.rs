@@ -3534,6 +3534,11 @@ files:
     sha256: 1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     size: 1500000000
     role: controlnet
+  controlnet/depth.safetensors:
+    url: https://example.com/depth.safetensors
+    sha256: 3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    size: 1000000000
+    role: controlnet
   sam3d_body/sam_3d_body.safetensors:
     url: https://example.com/sam_3d_body.safetensors
     sha256: 2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -3556,6 +3561,14 @@ controlnets:
       mode: openpose
     files:
       - path: controlnet/openpose.safetensors
+  - id: noobai-depth
+    family: sdxl
+    name: NoobAI Depth
+    kind:
+      type: single
+      mode: depth
+    files:
+      - path: controlnet/depth.safetensors
 tools:
   - id: sam-3d-body
     kind: sam-3d-body
@@ -3566,7 +3579,7 @@ bundles:
   - id: illustrious-pose
     name: Illustrious ポーズ制御セット
     summary: SDXL 向け ControlNet 一式
-    entries: [sdxl-union, noobai-openpose]
+    entries: [sdxl-union, noobai-openpose, noobai-depth]
   - id: pose-extract-3d
     name: 3D ポーズ抽出セット
     summary: 1 枚絵から 3D 骨格を抽出
@@ -3592,6 +3605,15 @@ fn bundles_card_shows_states_breakdown_and_narrow_layout(cx: &mut TestAppContext
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     models_view(vcx);
 
+    // Catalog header includes ControlNet, tools, and bundle counts.
+    assert!(
+        shows(
+            vcx,
+            "カタログ取得済み（ControlNet 3 件・道具 1 件・機能セット 2 件）"
+        ),
+        "catalog header includes controlnets and bundles"
+    );
+
     // Bundles card sits below catalog card and shows absent state.
     let catalog_box = bounds(vcx, "catalog-card").unwrap();
     let bundles_box = bounds(vcx, "card-bundles").unwrap();
@@ -3602,7 +3624,7 @@ fn bundles_card_shows_states_breakdown_and_narrow_layout(cx: &mut TestAppContext
     assert!(shows(vcx, "機能セット"), "bundles heading");
     assert!(shows(vcx, "Illustrious ポーズ制御セット"), "pose bundle");
     assert!(
-        said_of(vcx, "未導入・合計 4.00 GB"),
+        said_of(vcx, "未導入・合計 5.00 GB"),
         "absent bundle size without duplication"
     );
     assert!(
@@ -3618,21 +3640,22 @@ fn bundles_card_shows_states_breakdown_and_narrow_layout(cx: &mut TestAppContext
     click(vcx, "button-bundle-toggle-illustrious-pose");
     assert!(bounds(vcx, "bundle-breakdown-illustrious-pose").is_none());
 
-    // Partial install: one entry checked -> button becomes 残りを導入 and status shows (1/2).
+    // Partial install: one entry checked -> button becomes 残りを導入 and status shows (1/3).
     let cat = image_desk_catalog::parse(BUNDLE_CATALOG_YAML).unwrap();
     fetched_already_of(&models_of(&places), &cat, "sdxl-union");
     click(vcx, "button-reload-catalog");
     assert!(
-        said_of(vcx, "一部導入 (1/2)・合計 4.00 GB（残り 1.50 GB）"),
+        said_of(vcx, "一部導入 (1/3)・合計 5.00 GB（残り 2.50 GB）"),
         "partly installed bundle status"
     );
     assert!(shows(vcx, "残りを導入"));
 
-    // Fully installed: second entry also checked -> no install button, shows 導入済み.
+    // Fully installed: remaining entries checked -> no install button, shows 導入済み.
     fetched_already_of(&models_of(&places), &cat, "noobai-openpose");
+    fetched_already_of(&models_of(&places), &cat, "noobai-depth");
     click(vcx, "button-reload-catalog");
     assert!(
-        said_of(vcx, "導入済み・合計 4.00 GB"),
+        said_of(vcx, "導入済み・合計 5.00 GB"),
         "fully installed bundle status"
     );
     assert!(
@@ -3648,6 +3671,48 @@ fn bundles_card_shows_states_breakdown_and_narrow_layout(cx: &mut TestAppContext
         card_at.origin.x >= px(16.) && card_at.right() <= px(360. - 16.),
         "bundles card fits 360px width: {card_at:?}"
     );
+}
+
+#[gpui::test]
+fn bundle_install_downloads_all_three_entries_sequentially_from_idle(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    write_bundle_catalog(&places);
+    let cat = image_desk_catalog::parse(BUNDLE_CATALOG_YAML).unwrap();
+    let fake = Rc::new(Fake {
+        free: Some(20_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
+
+    // Starting a 3-entry bundle from idle starts entry 1 and queues entries 2 and 3.
+    click(vcx, "button-bundle-install-illustrious-pose");
+    assert_eq!(fake.fetches.borrow().len(), 1);
+    assert_eq!(fake.fetches.borrow()[0].id, "sdxl-union");
+    let bar = bounds(vcx, "progress-bundle-illustrious-pose").expect("8px bundle progress bar");
+    assert_eq!(bar.size.height, px(8.));
+    assert!(bounds(vcx, "button-bundle-stop-illustrious-pose").is_some());
+
+    // Finish entry 1 -> entry 2 starts automatically.
+    fetched_already_of(&models_of(&places), &cat, "sdxl-union");
+    tell_fetch(&fake, vcx, download::Event::Ended(Outcome::Done));
+    assert_eq!(fake.fetches.borrow().len(), 2, "entry 2 dequeued");
+    assert_eq!(fake.fetches.borrow()[1].id, "noobai-openpose");
+
+    // Finish entry 2 -> entry 3 starts automatically.
+    fetched_already_of(&models_of(&places), &cat, "noobai-openpose");
+    tell_fetch(&fake, vcx, download::Event::Ended(Outcome::Done));
+    assert_eq!(fake.fetches.borrow().len(), 3, "entry 3 dequeued");
+    assert_eq!(fake.fetches.borrow()[2].id, "noobai-depth");
+
+    // Finish entry 3 -> all done, progress bar clears, bundle is installed.
+    fetched_already_of(&models_of(&places), &cat, "noobai-depth");
+    tell_fetch(&fake, vcx, download::Event::Ended(Outcome::Done));
+    assert_eq!(fake.fetches.borrow().len(), 3);
+    assert!(bounds(vcx, "progress-bundle-illustrious-pose").is_none());
+    assert!(bounds(vcx, "button-bundle-install-illustrious-pose").is_none());
+    assert!(said_of(vcx, "導入済み・合計 5.00 GB"));
 }
 
 #[gpui::test]
@@ -3674,9 +3739,12 @@ fn bundle_install_refuses_when_free_space_is_insufficient(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn bundle_install_runs_optional_nodes_first_then_queues_models(cx: &mut TestAppContext) {
+fn bundle_install_runs_optional_nodes_first_with_progress_and_log_then_queues_models(
+    cx: &mut TestAppContext,
+) {
     let dir = tempfile::tempdir().unwrap();
     let places = places(dir.path());
+    installed(&places.default_folder, whole());
     write_bundle_catalog(&places);
     let fake = Rc::new(Fake {
         free: Some(20_000_000_000),
@@ -3701,10 +3769,264 @@ fn bundle_install_runs_optional_nodes_first_then_queues_models(cx: &mut TestAppC
         "stop button shown while installing nodes"
     );
 
+    // Stage, Fetched, and Log events update the progress bar, detail text, and latest log line.
+    tell(
+        &fake,
+        vcx,
+        Event::Stage {
+            index: 0,
+            total: 2,
+            label: "ComfyUI-SAM3DBody の取得".to_owned(),
+        },
+    );
+    tell(
+        &fake,
+        vcx,
+        Event::Fetched {
+            done: 7_124_028,
+            total: 14_248_057,
+        },
+    );
+    tell(
+        &fake,
+        vcx,
+        Event::Log("Resolved 12 packages in 0.4s".to_owned()),
+    );
+    let bar = bounds(vcx, "progress-bundle-pose-extract-3d").expect("8px node progress bar");
+    assert_eq!(bar.size.height, px(8.));
+    assert!(shows(
+        vcx,
+        "ノード導入中 1/2 ComfyUI-SAM3DBody の取得（7.1 / 14.2 MB）"
+    ));
+    assert!(bounds(vcx, "bundle-log-pose-extract-3d").is_some());
+    assert!(shows(vcx, "Resolved 12 packages in 0.4s"));
+
     // Once optional node install finishes, model entry is queued automatically.
-    let tell = fake.tell.borrow().clone().unwrap();
-    tell(crate::comfyui::phase::Event::InstallEnded(Outcome::Done));
-    vcx.run_until_parked();
+    tell(&fake, vcx, Event::InstallEnded(Outcome::Done));
     assert_eq!(fake.fetches.borrow().len(), 1, "model queued after nodes");
     assert_eq!(fake.fetches.borrow()[0].id, "sam-3d-body");
+}
+
+#[gpui::test]
+fn bundle_install_skips_nodes_when_comfyui_is_absent_and_guides_when_only_nodes_remain(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    write_bundle_catalog(&places);
+    let cat = image_desk_catalog::parse(BUNDLE_CATALOG_YAML).unwrap();
+    let fake = Rc::new(Fake {
+        free: Some(20_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
+
+    // ComfyUI is absent: node install is skipped (no uv.exe failure), models still download.
+    click(vcx, "button-bundle-install-pose-extract-3d");
+    assert!(
+        fake.installs.borrow().is_empty(),
+        "optional node install skipped without ComfyUI"
+    );
+    assert!(
+        bounds(vcx, "bundle-notice-pose-extract-3d").is_some(),
+        "guidance notice shown"
+    );
+    assert_eq!(
+        fake.fetches.borrow().len(),
+        1,
+        "model download still starts"
+    );
+    assert_eq!(fake.fetches.borrow()[0].id, "sam-3d-body");
+
+    // Finish model download: now only the optional node is missing.
+    fetched_already_of(&models_of(&places), &cat, "sam-3d-body");
+    tell_fetch(&fake, vcx, download::Event::Ended(Outcome::Done));
+    assert!(said_of(vcx, "一部導入（ノード未導入 1 件）・合計 2.80 GB"));
+
+    // Clicking install again with only nodes missing guides user to install ComfyUI first.
+    click(vcx, "button-bundle-install-pose-extract-3d");
+    assert!(fake.installs.borrow().is_empty());
+    assert!(bounds(vcx, "trouble-bundle-pose-extract-3d").is_some());
+    assert!(shows(
+        vcx,
+        "カスタムノードを導入するには、先に［ホーム］タブで ComfyUI を導入してください。"
+    ));
+}
+
+#[gpui::test]
+fn optional_node_install_is_mutually_exclusive_with_comfyui_and_folder_changes(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let custom_folder = dir.path().join("custom-desk");
+    std::fs::create_dir_all(&custom_folder).unwrap();
+    installed(&custom_folder, whole());
+    let places = places(dir.path());
+    write_bundle_catalog(&places);
+    Settings {
+        install_folder: Some(custom_folder),
+        ..Settings::default()
+    }
+    .save(&places.settings)
+    .unwrap();
+    let fake = Rc::new(Fake {
+        free: Some(20_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+
+    // Direction 1: ComfyUI running blocks optional node installation.
+    click(vcx, "button-start");
+    tell(&fake, vcx, Event::Answered);
+    models_view(vcx);
+    click(vcx, "button-bundle-install-pose-extract-3d");
+    assert!(
+        fake.installs.borrow().is_empty(),
+        "cannot install optional nodes while ComfyUI runs"
+    );
+    assert!(bounds(vcx, "trouble-bundle-pose-extract-3d").is_some());
+
+    // Stop ComfyUI -> optional node install can now start.
+    settings_view(vcx, false);
+    click(vcx, "button-stop");
+    tell(&fake, vcx, Event::Exited("シグナル 15 で終了".to_owned()));
+    models_view(vcx);
+    click(vcx, "button-bundle-install-pose-extract-3d");
+    assert_eq!(fake.installs.borrow().len(), 1);
+
+    // Direction 2: while optional node install runs, ComfyUI start/uninstall & folder changes are blocked.
+    settings_view(vcx, false);
+    assert!(bounds(vcx, "button-start").is_none());
+    assert!(bounds(vcx, "button-uninstall").is_none());
+    assert!(bounds(vcx, "button-start-all").is_none());
+    assert!(shows(vcx, "機能セットのカスタムノードを導入中です。"));
+
+    settings_view(vcx, true);
+    click(vcx, "button-change-folder");
+    assert!(!vcx.did_prompt_for_paths(), "folder picker blocked");
+    click(vcx, "button-reset-folder");
+    assert!(
+        !shown_folder(vcx, &places.default_folder),
+        "folder reset blocked"
+    );
+
+    // Stopping disables the stop button as 中止中… and sends stop once.
+    models_view(vcx);
+    click(vcx, "button-bundle-stop-pose-extract-3d");
+    let stops_after_first = fake.stops();
+    assert!(shows(vcx, "中止中…"));
+    assert!(shows(vcx, "ノード導入を中止しています"));
+    click(vcx, "button-bundle-stop-pose-extract-3d");
+    assert_eq!(fake.stops(), stops_after_first, "disabled while cancelling");
+
+    // Once stopped, ComfyUI controls and folder changes are available again.
+    tell(&fake, vcx, Event::InstallEnded(Outcome::Stopped));
+    settings_view(vcx, false);
+    assert!(bounds(vcx, "button-start").is_some());
+    assert!(bounds(vcx, "button-uninstall").is_some());
+    settings_view(vcx, true);
+    click(vcx, "button-change-folder");
+    assert!(vcx.did_prompt_for_paths(), "folder picker re-enabled");
+    pick(vcx, None);
+}
+
+#[gpui::test]
+fn optional_node_install_is_blocked_while_comfyui_is_installing_or_uninstalling(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    write_bundle_catalog(&places);
+    let fake = Rc::new(Fake {
+        free: Some(20_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+
+    // Start ComfyUI install.
+    click(vcx, "button-install");
+    assert_eq!(fake.installs.borrow().len(), 1);
+    models_view(vcx);
+    click(vcx, "button-bundle-install-pose-extract-3d");
+    assert_eq!(
+        fake.installs.borrow().len(),
+        1,
+        "optional node install blocked during ComfyUI install"
+    );
+    assert!(bounds(vcx, "trouble-bundle-pose-extract-3d").is_some());
+
+    // Finish ComfyUI install, then start uninstall.
+    installed(&places.default_folder, whole());
+    tell(&fake, vcx, Event::InstallEnded(Outcome::Done));
+    settings_view(vcx, false);
+    click(vcx, "button-uninstall");
+    click(vcx, "button-uninstall-go");
+    models_view(vcx);
+    click(vcx, "button-bundle-install-pose-extract-3d");
+    assert_eq!(
+        fake.installs.borrow().len(),
+        1,
+        "optional node install blocked during ComfyUI uninstall"
+    );
+    assert!(bounds(vcx, "trouble-bundle-pose-extract-3d").is_some());
+}
+
+#[gpui::test]
+fn bundle_card_shows_node_failure_with_install_log_and_model_failure_with_models_log(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    installed(&places.default_folder, whole());
+    write_bundle_catalog(&places);
+    let fake = Rc::new(Fake {
+        free: Some(20_000_000_000),
+        ..Fake::default()
+    });
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
+
+    // Optional node install fails -> shows trouble and install.log link.
+    click(vcx, "button-bundle-install-pose-extract-3d");
+    tell(
+        &fake,
+        vcx,
+        Event::InstallEnded(Outcome::Failed("uv が失敗しました".to_owned())),
+    );
+    assert!(bounds(vcx, "trouble-bundle-pose-extract-3d").is_some());
+    assert!(shows(vcx, "install.log を開く"));
+    click(vcx, "button-bundle-log-pose-extract-3d");
+    let install_log = layout_of(&places.default_folder).logs().join("install.log");
+    assert!(
+        fake.opened.borrow().contains(&install_log),
+        "opens install.log: {:?}",
+        fake.opened.borrow()
+    );
+
+    // Model download fails inside a multi-entry bundle -> bundle card shows failure + models.log link,
+    // while the remaining queued entries continue downloading.
+    click(vcx, "button-bundle-install-illustrious-pose");
+    assert_eq!(fake.fetches.borrow()[0].id, "sdxl-union");
+    tell_fetch(
+        &fake,
+        vcx,
+        download::Event::Ended(Outcome::Failed("HTTP 401".to_owned())),
+    );
+    assert_eq!(
+        fake.fetches.borrow().len(),
+        2,
+        "next entry still proceeds after entry 1 failure"
+    );
+    assert_eq!(fake.fetches.borrow()[1].id, "noobai-openpose");
+    assert!(bounds(vcx, "trouble-bundle-illustrious-pose").is_some());
+    assert!(shows(vcx, "SDXL Union ProMax: HTTP 401（詳しくはログ）"));
+    assert!(shows(vcx, "models.log を開く"));
+    click(vcx, "button-bundle-log-illustrious-pose");
+    let models_log = layout_of(&places.default_folder).logs().join("models.log");
+    assert!(
+        fake.opened.borrow().contains(&models_log),
+        "opens models.log: {:?}",
+        fake.opened.borrow()
+    );
 }

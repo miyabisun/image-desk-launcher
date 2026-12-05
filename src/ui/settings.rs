@@ -224,7 +224,7 @@ impl Launcher {
             self.restarting.server = false;
             self.serve(cx);
         }
-        if self.restarting.comfyui && self.comfy.can_start() {
+        if self.restarting.comfyui && !self.bundle_nodes_busy() && self.comfy.can_start() {
             self.restarting.comfyui = false;
             self.start(cx);
         }

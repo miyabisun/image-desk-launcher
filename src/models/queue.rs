@@ -76,6 +76,24 @@ impl Queue {
         }
     }
 
+    /// Asks for several models in order, forgetting why each failed before. Returns the first
+    /// model to begin fetching at once when nothing is being fetched, while queueing the rest.
+    pub fn ask_many<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) -> Option<String> {
+        let mut now: Option<String> = None;
+        for id in ids {
+            if self.busy(id) || now.as_deref() == Some(id) {
+                continue;
+            }
+            self.trouble.remove(id);
+            if self.going.is_none() && now.is_none() {
+                now = Some(id.to_owned());
+            } else {
+                self.waiting.push_back(id.to_owned());
+            }
+        }
+        now
+    }
+
     /// The fetch of `job` began.
     pub fn begin(&mut self, job: &Job) {
         self.waiting.retain(|id| *id != job.id);
@@ -488,6 +506,35 @@ mod tests {
         assert_eq!(queue.ended(&Outcome::Stopped), None);
         assert!(queue.idle());
         assert_eq!(queue.ask("a"), Asked::Now);
+    }
+
+    #[test]
+    fn asking_for_several_models_from_idle_starts_the_first_and_queues_the_rest() {
+        let mut queue = Queue::default();
+        queue.refuse("a", "old error".to_owned());
+        queue.refuse("b", "old error".to_owned());
+
+        let first = queue.ask_many(["a", "b", "c", "a", "b"]);
+        assert_eq!(first.as_deref(), Some("a"));
+        assert_eq!(queue.trouble("a"), None);
+        assert_eq!(queue.trouble("b"), None);
+
+        queue.begin(&job("a"));
+        assert_eq!(queue.busy_ids(), ["a", "b", "c"]);
+        assert_eq!(queue.ended(&Outcome::Done), Some("b".to_owned()));
+        queue.begin(&job("b"));
+        assert_eq!(queue.busy_ids(), ["b", "c"]);
+        assert_eq!(queue.ended(&Outcome::Done), Some("c".to_owned()));
+        queue.begin(&job("c"));
+        assert_eq!(queue.ended(&Outcome::Done), None);
+        assert!(queue.idle());
+    }
+
+    #[test]
+    fn asking_for_several_models_while_busy_queues_each_unseen_model_in_order() {
+        let mut queue = going("x");
+        assert_eq!(queue.ask_many(["x", "a", "b", "a"]), None);
+        assert_eq!(queue.busy_ids(), ["x", "a", "b"]);
     }
 
     #[test]

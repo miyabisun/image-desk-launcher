@@ -395,6 +395,19 @@ impl Launcher {
         Layout::new(self.install_folder().to_path_buf(), System::this())
     }
 
+    /// Whether optional custom nodes are currently being installed for a bundle.
+    pub(super) fn bundle_nodes_busy(&self) -> bool {
+        self.bundles.node_install.is_some()
+    }
+
+    /// Whether the install folder can be changed right now.
+    fn can_change_folder(&self) -> bool {
+        !self.choosing
+            && self.comfy.can_change_folder()
+            && self.queue.idle()
+            && !self.bundle_nodes_busy()
+    }
+
     /// Finds how far ComfyUI is installed in the install folder, forgetting what went on in
     /// another.
     fn look_at_folder(&mut self) {
@@ -405,6 +418,8 @@ impl Launcher {
         self.confirming = None;
         self.removing = None;
         self.confirming_catalog = None;
+        self.bundles.trouble.clear();
+        self.bundles.notice.clear();
         self.look_at_models();
         self.tell_server();
     }
@@ -417,7 +432,7 @@ impl Launcher {
 
     /// Asks whether to remove the program, telling what goes and what stays.
     fn ask_uninstall(&mut self, cx: &mut Context<Self>) {
-        if !self.comfy.can_uninstall() {
+        if self.bundle_nodes_busy() || !self.comfy.can_uninstall() {
             return;
         }
         let layout = self.layout();
@@ -443,7 +458,7 @@ impl Launcher {
     /// Removes the program, as the user agreed to.
     fn uninstall(&mut self, cx: &mut Context<Self>) {
         self.confirming = None;
-        if !self.comfy.begin_uninstall() {
+        if self.bundle_nodes_busy() || !self.comfy.begin_uninstall() {
             cx.notify();
             return;
         }
@@ -456,7 +471,7 @@ impl Launcher {
 
     /// Installs ComfyUI into the install folder, from where an install before stopped.
     pub(super) fn install(&mut self, cx: &mut Context<Self>) {
-        if !self.comfy.begin_install() {
+        if self.bundle_nodes_busy() || !self.comfy.begin_install() {
             return;
         }
         let layout = self.layout();
@@ -471,7 +486,7 @@ impl Launcher {
 
     /// Starts ComfyUI.
     fn start(&mut self, cx: &mut Context<Self>) {
-        if self.update_takes_over() || !self.comfy.begin_start() {
+        if self.update_takes_over() || self.bundle_nodes_busy() || !self.comfy.begin_start() {
             return;
         }
         let launch = launch(&self.layout(), self.settings.comfyui_port);
@@ -595,6 +610,9 @@ impl Launcher {
 
     /// Opens the system's folder picker; the folder picked is taken if it can be written in.
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.can_change_folder() {
+            return;
+        }
         self.choosing = true;
         cx.notify();
         let picked = cx.prompt_for_paths(PathPromptOptions {
@@ -628,6 +646,9 @@ impl Launcher {
 
     /// Takes `path` as the install folder if the desk can be installed there, and keeps it.
     fn take_folder(&mut self, path: PathBuf) {
+        if !self.comfy.can_change_folder() || !self.queue.idle() || self.bundle_nodes_busy() {
+            return;
+        }
         if let Err(error) = folder::check(&path) {
             self.folder_trouble = Some(format!(
                 "このフォルダは使えません: {}（{error}）",
@@ -643,6 +664,9 @@ impl Launcher {
 
     /// Puts the install folder back to the default and keeps it.
     fn reset_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.can_change_folder() {
+            return;
+        }
         self.folder_trouble = None;
         self.settings.install_folder = None;
         self.keep();
@@ -671,7 +695,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let folder = SharedString::from(self.install_folder().display().to_string());
-        let can_change = !self.choosing && self.comfy.can_change_folder() && self.queue.idle();
+        let can_change = self.can_change_folder();
         let can_reset = can_change && self.settings.install_folder.is_some();
         let change = button(theme, "change-folder", "変更…", can_change).when(can_change, |b| {
             b.on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
@@ -761,7 +785,8 @@ impl Launcher {
             ))
         });
 
-        let can_uninstall = comfy.can_uninstall() && self.confirming.is_none();
+        let nodes_busy = self.bundle_nodes_busy();
+        let can_uninstall = comfy.can_uninstall() && !nodes_busy && self.confirming.is_none();
         let uninstall = can_uninstall.then(|| {
             quiet_button(theme, "uninstall", "アンインストール", true)
                 .on_click(cx.listener(|this, _, _, cx| this.ask_uninstall(cx)))
@@ -770,7 +795,7 @@ impl Launcher {
         let confirm = self
             .confirming
             .as_ref()
-            .filter(|_| comfy.can_uninstall())
+            .filter(|_| comfy.can_uninstall() && !nodes_busy)
             .map(|asked| Self::confirm_uninstall(asked, theme, cx));
 
         card(theme, "group-comfyui", "ComfyUI")
@@ -781,6 +806,9 @@ impl Launcher {
                     .child(row().children(action_slot).children(log_toggle)),
             )
             .when(comfy.introduces(), |c| c.child(note(theme, COMFYUI_NOTE)))
+            .when(nodes_busy, |c| {
+                c.child(note(theme, "機能セットのカスタムノードを導入中です。"))
+            })
             .children(detail.map(|detail| {
                 div()
                     .debug_selector(|| "comfyui-detail".to_owned())
@@ -813,6 +841,9 @@ impl Launcher {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
+        if self.bundle_nodes_busy() {
+            return None;
+        }
         let comfy = &self.comfy;
         if comfy.can_stop() {
             Some(
