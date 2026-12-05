@@ -2640,7 +2640,7 @@ fn the_latest_releases_are_looked_up_as_the_window_opens_and_on_asking(cx: &mut 
     settings_view(vcx, true);
     assert!(shows(
         vcx,
-        &format!("ランチャー v{}・最新の版を確かめています", own())
+        &format!("ランチャー v{}・最新のバージョンを確かめています", own())
     ));
     answer_installed(&fake, vcx, Installed::Version(server_version()));
     click(vcx, "button-check-update");
@@ -2678,7 +2678,7 @@ fn the_latest_releases_are_looked_up_as_the_window_opens_and_on_asking(cx: &mut 
     assert!(shows(
         vcx,
         &format!(
-            "ランチャー v{}・サーバー v0.1.3・最新の版を確かめられません（GitHub につながりません）",
+            "ランチャー v{}・サーバー v0.1.3・最新のバージョンを確かめられません（GitHub につながりません）",
             own()
         )
     ));
@@ -2703,7 +2703,7 @@ fn newer_releases_are_fetched_each_from_its_own_repository(cx: &mut TestAppConte
     assert!(shows(
         vcx,
         &format!(
-            "ランチャー v{}（新しい版 v{}）・サーバー v0.1.3（新しい版 v0.2.0）",
+            "ランチャー v{}（新しいバージョン v{}）・サーバー v0.1.3（新しいバージョン v0.2.0）",
             own(),
             next()
         )
@@ -2923,7 +2923,7 @@ fn repositories_with_no_release_yet_are_told_without_a_failure(cx: &mut TestAppC
     assert!(shows(
         vcx,
         &format!(
-            "ランチャー v{}・サーバー 未導入（公開された版はまだありません）",
+            "ランチャー v{}・サーバー 未導入（公開されたバージョンはまだありません）",
             own()
         )
     ));
@@ -2991,7 +2991,10 @@ fn a_fetch_of_an_update_can_be_stopped_and_one_that_failed_says_why(cx: &mut Tes
     tell_update(&fake, vcx, Update::Stopped);
     assert!(shows(
         vcx,
-        &format!("ランチャー v{}・サーバー v0.1.3（新しい版 v0.2.0）", own())
+        &format!(
+            "ランチャー v{}・サーバー v0.1.3（新しいバージョン v0.2.0）",
+            own()
+        )
     ));
 
     click(vcx, "button-update");
@@ -2999,10 +3002,10 @@ fn a_fetch_of_an_update_can_be_stopped_and_one_that_failed_says_why(cx: &mut Tes
     tell_update(
         &fake,
         vcx,
-        Update::Failed("サーバーの版が合いません".to_owned()),
+        Update::Failed("サーバーのバージョンが合いません".to_owned()),
     );
     assert!(shows(vcx, "サーバー v0.2.0 に更新できませんでした"));
-    assert!(shows(vcx, "サーバーの版が合いません"));
+    assert!(shows(vcx, "サーバーのバージョンが合いません"));
     assert!(fake.swaps.borrow().is_empty());
 }
 

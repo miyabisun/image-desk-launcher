@@ -186,7 +186,7 @@ pub const fn home_hero(input: HeroInput) -> Hero {
         },
         Ready::Outdated => Hero {
             title: "ComfyUI の更新が必要です",
-            detail: "ランチャーの版に合わせて ComfyUI を更新してください。",
+            detail: "ランチャーのバージョンに合わせて ComfyUI を更新してください。",
             primary: Some(PrimaryAction::UpdateComfy),
         },
         Ready::Installing => Hero {

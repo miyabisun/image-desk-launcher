@@ -272,7 +272,9 @@ fn unpack_checked(part: &Part, archive: &Path, staged: &Path) -> Result<(), Stri
     let said = version_of(&staged.join(asset.executable))?;
     let want = format!("{} {}", part.program.package(), part.version);
     if said != want {
-        return Err(format!("{what}の版が合いません: {said:?}（{want} のはず）"));
+        return Err(format!(
+            "{what}のバージョンが合いません: {said:?}（{want} のはず）"
+        ));
     }
     Ok(())
 }
@@ -620,27 +622,27 @@ mod tests {
                 (
                     Program::Server,
                     "image-desk 0.1.9",
-                    "サーバーの版が合いません: \"image-desk 0.1.9\"（image-desk 0.2.0 のはず）",
+                    "サーバーのバージョンが合いません: \"image-desk 0.1.9\"（image-desk 0.2.0 のはず）",
                 ),
                 (
                     Program::Server,
                     "image-desk 0.2.0-dev",
-                    "サーバーの版が合いません",
+                    "サーバーのバージョンが合いません",
                 ),
                 (
                     Program::Server,
                     "image-desk-launcher 0.2.0",
-                    "サーバーの版が合いません",
+                    "サーバーのバージョンが合いません",
                 ),
                 (
                     Program::Server,
                     "something else",
-                    "サーバーの版が合いません",
+                    "サーバーのバージョンが合いません",
                 ),
                 (
                     Program::Launcher,
                     "image-desk-launcher 0.1.9",
-                    "ランチャーの版が合いません: \"image-desk-launcher 0.1.9\"（image-desk-launcher 0.2.0 のはず）",
+                    "ランチャーのバージョンが合いません: \"image-desk-launcher 0.1.9\"（image-desk-launcher 0.2.0 のはず）",
                 ),
             ] {
                 let server = Server::start(Vec::new());
@@ -673,7 +675,7 @@ mod tests {
             ];
             let dir = tempfile::tempdir().unwrap();
             let why = failure(&job(parts, dir.path()));
-            assert!(why.contains("ランチャーの版が合いません"), "{why}");
+            assert!(why.contains("ランチャーのバージョンが合いません"), "{why}");
         }
 
         #[test]

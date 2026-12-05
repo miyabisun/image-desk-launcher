@@ -419,7 +419,9 @@ impl Updater {
     /// lookups of the latest releases went.
     fn state(&self) -> String {
         let news = |latest: Option<Version>| {
-            latest.map_or_else(String::new, |latest| format!("（新しい版 v{latest}）"))
+            latest.map_or_else(String::new, |latest| {
+                format!("（新しいバージョン v{latest}）")
+            })
         };
         let launcher = self
             .release(Program::Launcher)
@@ -437,12 +439,12 @@ impl Updater {
                 let state = if self.installed == Installed::Absent {
                     "未導入"
                 } else {
-                    "版不明"
+                    "バージョン不明"
                 };
                 let latest = match &self.server {
                     Some(Known::Found(Latest::Release(latest))) => format!("（最新は v{latest}）"),
                     Some(Known::Found(Latest::Unpublished)) => {
-                        "（公開された版はまだありません）".to_owned()
+                        "（公開されたバージョンはまだありません）".to_owned()
                     }
                     _ => String::new(),
                 };
@@ -457,14 +459,14 @@ impl Updater {
             })
             .collect();
         if self.knowns().any(|(_, known)| *known == Known::Checking) {
-            parts.push("最新の版を確かめています".to_owned());
+            parts.push("最新のバージョンを確かめています".to_owned());
         } else if let [(program, why)] = unreadable.as_slice() {
             parts.push(format!(
-                "{}の最新の版を確かめられません（{why}）",
+                "{}の最新のバージョンを確かめられません（{why}）",
                 program.name()
             ));
         } else if let [(_, why), ..] = unreadable.as_slice() {
-            parts.push(format!("最新の版を確かめられません（{why}）"));
+            parts.push(format!("最新のバージョンを確かめられません（{why}）"));
         } else if self.knowns().next().is_some()
             && self
                 .knowns()
@@ -519,7 +521,7 @@ pub fn mended(mended: &Mended) -> Line {
             names(record)
         )),
         Mended::Dropped(record) => Line::quiet(format!(
-            "この版と合わない更新（ランチャー v{} から {}）の記録を片付けました",
+            "このバージョンと合わない更新（ランチャー v{} から {}）の記録を片付けました",
             record.from,
             names(record)
         )),
@@ -589,12 +591,12 @@ mod tests {
         );
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0・最新の版を確かめています"
+            "ランチャー v0.2.0・最新のバージョンを確かめています"
         );
         updater.found(Installed::Version(version("0.1.3")));
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0・サーバー v0.1.3・最新の版を確かめています"
+            "ランチャー v0.2.0・サーバー v0.1.3・最新のバージョンを確かめています"
         );
         assert!(
             !updater.can_check() && updater.begin_check().is_none(),
@@ -619,21 +621,21 @@ mod tests {
         looked_up(&mut updater, Ok(release("0.3.0")), Ok(release("0.1.3")));
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0（新しい版 v0.3.0）・サーバー v0.1.3"
+            "ランチャー v0.2.0（新しいバージョン v0.3.0）・サーバー v0.1.3"
         );
         assert_eq!(updater.offer(), Some(taking(None, Some("0.3.0"))));
 
         looked_up(&mut updater, Ok(release("0.2.0")), Ok(release("0.2.0")));
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0・サーバー v0.1.3（新しい版 v0.2.0）"
+            "ランチャー v0.2.0・サーバー v0.1.3（新しいバージョン v0.2.0）"
         );
         assert_eq!(updater.offer(), Some(taking(Some("0.2.0"), None)));
 
         looked_up(&mut updater, Ok(release("0.3.0")), Ok(release("0.2.0")));
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0（新しい版 v0.3.0）・サーバー v0.1.3（新しい版 v0.2.0）"
+            "ランチャー v0.2.0（新しいバージョン v0.3.0）・サーバー v0.1.3（新しいバージョン v0.2.0）"
         );
         assert_eq!(updater.offer(), Some(taking(Some("0.2.0"), Some("0.3.0"))));
         assert!(updater.can_update(false));
@@ -677,7 +679,7 @@ mod tests {
         looked_up(&mut unknown, Ok(release("0.2.0")), Ok(release("0.1.3")));
         assert_eq!(
             unknown.said(),
-            "ランチャー v0.2.0・サーバー 版不明（最新は v0.1.3）"
+            "ランチャー v0.2.0・サーバー バージョン不明（最新は v0.1.3）"
         );
         assert_eq!(unknown.offer(), Some(taking(Some("0.1.3"), None)));
         unknown.begin_update(false);
@@ -697,7 +699,7 @@ mod tests {
         );
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0・サーバー 未導入（公開された版はまだありません）"
+            "ランチャー v0.2.0・サーバー 未導入（公開されたバージョンはまだありません）"
         );
         assert_eq!(updater.offer(), None);
         assert_eq!(updater.line(true), None, "nothing is held");
@@ -719,7 +721,7 @@ mod tests {
         assert_eq!(updater.offer(), Some(taking(Some("0.2.0"), None)));
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0・サーバー v0.1.3（新しい版 v0.2.0）"
+            "ランチャー v0.2.0・サーバー v0.1.3（新しいバージョン v0.2.0）"
         );
 
         let mut other = Updater::new(version("0.2.0"), Os::Other);
@@ -736,7 +738,7 @@ mod tests {
         looked_up(&mut updater, offline(), offline());
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0・サーバー v0.1.3・最新の版を確かめられません（GitHub につながりません）"
+            "ランチャー v0.2.0・サーバー v0.1.3・最新のバージョンを確かめられません（GitHub につながりません）"
         );
         assert_eq!(updater.line(false), None, "said once");
         assert!(updater.can_check() && !updater.can_update(false));
@@ -744,7 +746,7 @@ mod tests {
         looked_up(&mut updater, Ok(release("0.3.0")), offline());
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0（新しい版 v0.3.0）・サーバー v0.1.3・サーバーの最新の版を確かめられません（GitHub につながりません）"
+            "ランチャー v0.2.0（新しいバージョン v0.3.0）・サーバー v0.1.3・サーバーの最新のバージョンを確かめられません（GitHub につながりません）"
         );
         assert_eq!(updater.offer(), Some(taking(None, Some("0.3.0"))));
     }
@@ -964,7 +966,7 @@ mod tests {
         assert_eq!(
             mended(&Mended::Dropped(both)),
             line(
-                "この版と合わない更新（ランチャー v0.1.0 から サーバー v0.1.3 とランチャー v0.2.0）の記録を片付けました",
+                "このバージョンと合わない更新（ランチャー v0.1.0 から サーバー v0.1.3 とランチャー v0.2.0）の記録を片付けました",
                 false
             )
         );
