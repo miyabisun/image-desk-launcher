@@ -1,20 +1,20 @@
-//! The settings of the window, opened from the top in place of the page: how the server is
-//! started (the restricted categories, the ports, whether the other machines of the home reach
-//! it, the LLM), kept on 保存 once each field checks; where the desk is installed; and the theme.
-//! While what runs was started otherwise than the settings now say, the window says that a
-//! restart brings them in, and restarts it on asking.
+//! The settings tab: server launch options (with Primary 保存 + Secondary 元に戻す),
+//! install folder, theme, and version/update controls, each in a section card.
 
 use gpui::{
     AppContext as _, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, relative,
 };
 
 use super::{
     Launcher, Theme,
     text_input::{Changed, Submitted, TextInput},
-    theme::{NUMBER_FIELD, SP_1, SP_2},
-    widgets::{button, choice, field, group, note, row, switch, text, trouble},
+    theme::{NUMBER_FIELD, SP_1, SP_2, tabular},
+    widgets::{
+        button, card, choice, divider, field, note, primary_button, row, section, switch, text,
+        trouble,
+    },
 };
 use crate::{
     comfyui::phase::Phase as ComfyPhase,
@@ -39,11 +39,10 @@ pub(super) const SAVED_NOTE: &str = "保存しました。止まっている物�
 /// What is said of what runs otherwise than the settings now say.
 const RESTART_NOTE: &str = "保存した設定は、再起動すると反映されます。";
 
-/// The settings as the window shows them: whether they are open in place of the page, the
-/// settings of the server as typed, what is wrong with them, whether they were just kept, the
-/// fields they are typed in, and this machine's address in the home.
+/// The settings as the window shows them: the settings of the server as typed, what is wrong
+/// with them, whether they were just kept, the fields they are typed in, and this machine's
+/// address in the home.
 pub(super) struct Form {
-    pub open: bool,
     pub draft: Draft,
     pub wrong: Vec<(Field, String)>,
     pub saved: bool,
@@ -57,8 +56,8 @@ pub(super) struct Form {
 }
 
 impl Form {
-    /// The settings as `settings` say, closed, their fields drawn in `theme`; with what the
-    /// window heeds of the fields.
+    /// The settings as `settings` say, their fields drawn in `theme`; with what the window heeds
+    /// of the fields.
     pub(super) fn new(
         settings: &Settings,
         theme: Theme,
@@ -79,7 +78,6 @@ impl Form {
             input
         };
         let form = Self {
-            open: false,
             draft: Draft::of(settings),
             wrong: Vec::new(),
             saved: false,
@@ -116,18 +114,8 @@ const BOTH: Running = Running {
 };
 
 impl Launcher {
-    /// Opens the settings in place of the page, as they are kept, or closes them.
-    pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
-        self.form.open = !self.form.open;
-        if self.form.open {
-            self.revert_settings(cx);
-            self.form.home_address = self.machine.home_address();
-        }
-        cx.notify();
-    }
-
     /// Shows the settings of the server as they are kept, forgetting what was typed.
-    fn revert_settings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn revert_settings(&mut self, cx: &mut Context<Self>) {
         self.form.draft = Draft::of(&self.settings);
         self.form.wrong.clear();
         self.form.saved = false;
@@ -277,7 +265,7 @@ impl Launcher {
         )
     }
 
-    /// The settings, in place of the page.
+    /// The settings tab sections.
     pub(super) fn settings_page(
         &self,
         theme: &Theme,
@@ -288,6 +276,7 @@ impl Launcher {
             self.start_group(theme, window, cx).into_any_element(),
             self.install_group(theme, cx).into_any_element(),
             self.theme_group(theme, cx).into_any_element(),
+            self.update_group(theme, cx).into_any_element(),
         ]
     }
 
@@ -313,8 +302,7 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let draft = &self.form.draft;
-        let label = setting_label;
-        let setting = |words: &str| row().justify_between().child(label(words));
+        let setting = |words: &str| row().justify_between().child(setting_label(words));
         let restricted = switch(
             theme,
             "restricted",
@@ -328,44 +316,50 @@ impl Launcher {
             );
         }));
         let saved = self.form.saved.then(|| note(theme, SAVED_NOTE));
-        group(theme, "start", "サーバーの起動")
-            .child(note(
-                theme,
-                "保存すると、次にサーバーや ComfyUI を起動したときから使います。",
-            ))
-            .child(setting("成人向けカテゴリの辞書").child(restricted))
-            .child(setting("サーバーのポート").child(setting_field(
-                theme,
-                window,
-                cx,
-                ("server-port", &self.form.server_port),
-                true,
-            )))
-            .children(self.wrong_with(theme, Field::ServerPort, "server-port"))
-            .child(setting("ComfyUI のポート").child(setting_field(
-                theme,
-                window,
-                cx,
-                ("comfyui-port", &self.form.comfyui_port),
-                true,
-            )))
-            .children(self.wrong_with(theme, Field::ComfyuiPort, "comfyui-port"))
-            .child(label("サーバーの待ち受け先"))
-            .child(self.listen_part(theme, cx))
-            .child(self.llm_part(theme, window, cx))
-            .child(
-                row()
-                    .child(
-                        button(theme, "save-settings", "保存", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
-                    )
-                    .child(
-                        button(theme, "revert-settings", "元に戻す", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.revert_settings(cx))),
-                    ),
-            )
-            .children(saved)
-            .children(self.restart_notice(theme, "settings", BOTH, cx))
+        section(theme, "start", "サーバーの起動").child(
+            card(theme, "card-start", "サーバーの起動")
+                .child(note(
+                    theme,
+                    "保存すると、次にサーバーや ComfyUI を起動したときから使います。",
+                ))
+                .child(setting("成人向けカテゴリの辞書").child(restricted))
+                .child(divider(theme))
+                .child(setting("サーバーのポート").child(setting_field(
+                    theme,
+                    window,
+                    cx,
+                    ("server-port", &self.form.server_port),
+                    true,
+                )))
+                .children(self.wrong_with(theme, Field::ServerPort, "server-port"))
+                .child(setting("ComfyUI のポート").child(setting_field(
+                    theme,
+                    window,
+                    cx,
+                    ("comfyui-port", &self.form.comfyui_port),
+                    true,
+                )))
+                .children(self.wrong_with(theme, Field::ComfyuiPort, "comfyui-port"))
+                .child(divider(theme))
+                .child(setting_label("サーバーの待ち受け先"))
+                .child(self.listen_part(theme, cx))
+                .child(divider(theme))
+                .child(self.llm_part(theme, window, cx))
+                .child(divider(theme))
+                .child(
+                    row()
+                        .child(
+                            primary_button(theme, "save-settings", "保存", true)
+                                .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
+                        )
+                        .child(
+                            button(theme, "revert-settings", "元に戻す", true)
+                                .on_click(cx.listener(|this, _, _, cx| this.revert_settings(cx))),
+                        ),
+                )
+                .children(saved)
+                .children(self.restart_notice(theme, "settings", BOTH, cx)),
+        )
     }
 
     /// The address of the LLM, and its model and key once there is one.
@@ -413,7 +407,6 @@ impl Launcher {
                     cx.listener(|this, _, _, cx| this.set(|draft| draft.open_to_lan = true, cx)),
                 ),
             );
-        // where the other machines of the home open it, at the port as kept
         let home = draft.open_to_lan.then(|| {
             let address = self.form.home_address.map_or_else(
                 || "この PC のアドレス".to_owned(),
@@ -426,7 +419,7 @@ impl Launcher {
                 .child(note(theme, HOME_NOTE))
                 .child(note(
                     theme,
-                    &format!("家の中の機器からは {address} で開きます。"),
+                    format!("家の中の機器からは {address} で開きます。"),
                 ))
         });
         div()
@@ -450,7 +443,7 @@ fn setting_field(
     let focused = input.focus_handle(cx).is_focused(window);
     let frame = field(theme, id, focused).child(input.clone());
     if number {
-        frame.w(NUMBER_FIELD)
+        frame.w(NUMBER_FIELD).font_features(tabular())
     } else {
         frame.w_full()
     }
@@ -460,6 +453,6 @@ fn setting_field(
 fn setting_label(words: &str) -> gpui::Div {
     div()
         .font_weight(FontWeight::MEDIUM)
-        .line_height(gpui::relative(1.5))
+        .line_height(relative(1.5))
         .child(text(words.to_owned()))
 }

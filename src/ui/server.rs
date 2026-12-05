@@ -1,34 +1,38 @@
-//! The server in the window: the bar at the top, which stays in view as the page scrolls, with a
-//! lamp for ComfyUI and one for the server, the button that starts both, the one that opens the
-//! desk in the browser, and what stands in the way; and the server's group, started, stopped and
-//! watched as ComfyUI's is, with its log. Both programs are asked every few seconds whether they
-//! answer, which the lamps show.
+//! The fixed single-row header, home hero card, and the server card.
 
 use std::{sync::Arc, time::Duration};
 
 use gpui::{
-    Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 
 use super::{
     Launcher, Theme,
-    theme::{FS_SM, SP_1, SP_2, SP_3},
-    widgets::{button, group, log, row, text, trouble},
+    theme::{FS_BODY, FS_SM, HEADER_HEIGHT, SP_1, SP_2, SP_4, tabular},
+    view_model::{HeroInput, PrimaryAction, Tab, UpdateGate, header_summary, home_hero},
+    widgets::{
+        button, card, card_title, log, note, primary_button, quiet_button, row, status_dot,
+        tab_button, text, trouble,
+    },
 };
 use crate::{
     child::Event,
     comfyui::phase::Phase as ComfyPhase,
     server::{
-        board::{Lamp, Life, Ready, Tone, board, lamp},
+        board::{Lamp, Life, Ready, board, lamp},
         launch::{launch, url},
         phase::{Phase, Serve},
     },
+    update::updater::{Doing, Installed as ServerInstalled},
 };
 
 /// How often ComfyUI and the server are asked whether they answer.
 const PROBE_EVERY: Duration = Duration::from_secs(2);
+
+/// Width below which the header hides the text summary beside the two dots to stay on one line.
+const NARROW_HEADER: gpui::Pixels = px(440.);
 
 /// Whether ComfyUI and the server answered the last time they were asked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -152,6 +156,9 @@ impl Launcher {
             Event::Exited(ref exit) => {
                 tracing::info!("the server ended: {exit:?}");
                 self.serve.apply(&event, self.server_port());
+                if matches!(self.serve.phase, Phase::Crashed(_)) {
+                    self.open.server_log = true;
+                }
                 self.serving = None;
                 self.answers.server = false;
                 self.swap_when_stopped(cx);
@@ -177,17 +184,14 @@ impl Launcher {
     }
 
     /// Starts ComfyUI and the server, those of them not started yet.
-    fn start_all(&mut self, cx: &mut Context<Self>) {
-        // each starts only when it can
+    pub(super) fn start_all(&mut self, cx: &mut Context<Self>) {
         self.start(cx);
         self.serve(cx);
     }
 
-    /// What stands at the top: whether both can be started, the desk opened, and what is in
-    /// the way.
-    fn board(&self) -> crate::server::board::Board {
+    /// Readiness of ComfyUI, the server, whether any model is usable, and the combined `Board`.
+    fn readiness(&self) -> (Ready, Ready, bool, crate::server::board::Board) {
         let comfyui = match &self.comfy.phase {
-            // nothing is started while an update takes the launcher over
             _ if self.update_takes_over() => Ready::Busy,
             ComfyPhase::Absent { .. } => Ready::Absent,
             ComfyPhase::Outdated => Ready::Outdated,
@@ -198,7 +202,7 @@ impl Launcher {
         };
         let server = match &self.serve.phase {
             Phase::Stopped | Phase::Crashed(_)
-                if self.updater.installed == crate::update::updater::Installed::Absent =>
+                if self.updater.installed == ServerInstalled::Absent =>
             {
                 Ready::Absent
             }
@@ -211,16 +215,17 @@ impl Launcher {
             .models
             .iter()
             .any(|model| crate::models::plan::usable(model.into(), &self.shelf));
-        board(
+        let b = board(
             comfyui,
             server,
             any_model,
             self.answers.comfyui && self.answers.server,
-        )
+        );
+        (comfyui, server, any_model, b)
     }
 
     /// The lamps of ComfyUI and of the server.
-    fn lamps(&self) -> [(&'static str, &'static str, Lamp); 2] {
+    pub(super) fn lamps(&self) -> [(&'static str, &'static str, Lamp); 2] {
         let comfyui = match &self.comfy.phase {
             ComfyPhase::Starting => Life::Starting,
             ComfyPhase::Running => Life::Up,
@@ -241,152 +246,245 @@ impl Launcher {
         ]
     }
 
-    /// The bar at the top of the window, which stays in view: the lamps, the button that
-    /// starts both, the one that opens the desk, and what stands in the way.
-    pub(super) fn top_bar(
+    /// Single-row fixed 44px header: 3 tabs on the left, compact status dots (+ summary on
+    /// wider windows) on the right.
+    pub(super) fn header_bar(
         &self,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let board = self.board();
-        let lamps = self
-            .lamps()
-            .map(|(id, name, lamp)| lamp_view(theme, id, name, lamp));
-        let start = button(theme, "start-all", "まとめて起動", board.can_start_all)
-            .when(board.can_start_all, |b| {
-                b.on_click(cx.listener(|this, _, _, cx| this.start_all(cx)))
+        let [(_, _, comfy_lamp), (_, _, server_lamp)] = self.lamps();
+        let summary = header_summary(comfy_lamp, server_lamp);
+        let narrow = window.viewport_size().width < NARROW_HEADER;
+        let tabs = div()
+            .id("nav-tabs")
+            .role(Role::TabList)
+            .flex()
+            .items_center()
+            .h_full()
+            .children(Tab::ALL.into_iter().map(|(tab, id, label)| {
+                tab_button(theme, id, label, self.tab == tab)
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
+            }));
+
+        let status = div()
+            .id("header-status")
+            .debug_selector(|| "header-status".to_owned())
+            .role(Role::Status)
+            .aria_label(format!(
+                "ComfyUI {}・サーバー {}",
+                comfy_lamp.name(),
+                server_lamp.name()
+            ))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(SP_2)
+            .child(
+                div()
+                    .id("lamp-comfyui")
+                    .debug_selector(|| "lamp-comfyui".to_owned())
+                    .role(Role::Status)
+                    .aria_label(format!("ComfyUI {}", comfy_lamp.name()))
+                    .child(status_dot(theme, comfy_lamp)),
+            )
+            .child(
+                div()
+                    .id("lamp-server")
+                    .debug_selector(|| "lamp-server".to_owned())
+                    .role(Role::Status)
+                    .aria_label(format!("サーバー {}", server_lamp.name()))
+                    .child(status_dot(theme, server_lamp)),
+            )
+            .when(!narrow, |s| {
+                s.child(
+                    div()
+                        .debug_selector(|| "header-summary".to_owned())
+                        .text_size(FS_SM)
+                        .text_color(theme.muted)
+                        .line_height(relative(1.2))
+                        .child(text(summary)),
+                )
             });
-        let open = button(theme, "open-desk", "ブラウザで開く", board.can_open).when(
-            board.can_open,
-            |b| {
-                b.on_click(cx.listener(|this, _, _, cx| {
-                    let url = this.desk_url();
-                    this.machine.open_url(&url, cx);
-                }))
-            },
-        );
 
         div()
             .id("top-bar")
             .debug_selector(|| "top-bar".to_owned())
-            .role(Role::Group)
-            .aria_label("ComfyUI とサーバーの状態")
             .flex_none()
-            .flex()
-            .flex_col()
-            .gap(SP_2)
-            .px(super::theme::SP_4)
-            .py(SP_3)
+            .h(HEADER_HEIGHT)
+            .px(SP_4)
             .bg(theme.surface_raised)
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                row()
-                    .justify_between()
-                    .child(row().children(lamps))
-                    .child(row().child(start).child(open)),
-            )
-            // the button of the settings beside those of the update, where it leaves the first
-            // row on one line in a window of the usual width
-            .child(self.update_row(theme, cx))
-            .children(self.update_line(theme))
-            // what the hint points to is on the page, not in the settings
-            .children(board.hint.filter(|_| !self.form.open).map(|hint| {
-                div()
-                    .debug_selector(|| "top-hint".to_owned())
-                    .text_size(FS_SM)
-                    .line_height(gpui::relative(1.5))
-                    .text_color(theme.muted)
-                    .child(text(hint))
-            }))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(SP_2)
+            .child(tabs)
+            .child(status)
     }
 
-    /// The button that opens and closes the settings.
-    pub(super) fn settings_button(
+    /// Home hero card: overall next-step guidance + at most one Primary action.
+    pub(super) fn hero_card(
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // pressed while the settings are open, as a choice chosen; pressed again, the page
-        let open = self.form.open;
-        button(theme, "settings", "設定", true)
-            .aria_toggled(if open {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
+        let (comfy, server, any_model, b) = self.readiness();
+        let comfy_resume = matches!(self.comfy.phase, ComfyPhase::Absent { partly: true });
+        let update = if !matches!(self.updater.doing, Doing::Nothing | Doing::Failed(_)) {
+            UpdateGate::Busy
+        } else if self.updater.can_update(self.update_holds()) {
+            UpdateGate::CanUpdate
+        } else {
+            UpdateGate::Idle
+        };
+        let hero = home_hero(HeroInput {
+            comfy,
+            server,
+            board: b,
+            comfy_resume,
+            any_model,
+            update,
+        });
+
+        let primary = hero.primary.map(|action| {
+            primary_button(theme, action.button_id(), action.label(), true).on_click(cx.listener(
+                move |this, _, _, cx| match action {
+                    PrimaryAction::InstallServer => this.take_update(cx),
+                    PrimaryAction::InstallComfy { .. } | PrimaryAction::UpdateComfy => {
+                        this.install(cx);
+                    }
+                    PrimaryAction::StartAll => this.start_all(cx),
+                    PrimaryAction::OpenDesk => {
+                        let url = this.desk_url();
+                        this.machine.open_url(&url, cx);
+                    }
+                },
+            ))
+        });
+
+        let models_shortcut = (!any_model && !matches!(server, Ready::Absent)).then(|| {
+            quiet_button(theme, "go-models", "モデルを取得する", true)
+                .on_click(cx.listener(|this, _, _, cx| this.select_tab(Tab::Models, cx)))
+        });
+
+        card(theme, "hero-card", hero.title)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(SP_1)
+                    .child(card_title(theme, hero.title))
+                    .child(note(theme, hero.detail)),
+            )
+            .when(primary.is_some() || models_shortcut.is_some(), |c| {
+                c.child(row().children(primary).children(models_shortcut))
             })
-            .when(open, |button| {
-                button.bg(theme.accent_subtle).border_color(theme.accent)
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx)))
     }
 
-    /// The server's group: where it stands, its buttons, why it could not start, and what it
-    /// writes out.
-    pub(super) fn server_group(
+    /// The server's card: status dot + name + state, 1-slot state toggle + quiet log toggle,
+    /// restart notice, failure line, and collapsible log box.
+    pub(super) fn server_card(
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let serve: &Serve = &self.serve;
+        let [_, (_, _, server_lamp)] = self.lamps();
         let url = self.desk_url();
-        let detail = serve.detail(&url);
-        let state_name = serve.state();
+        let server_absent = matches!(serve.phase, Phase::Stopped | Phase::Crashed(_))
+            && self.updater.installed == ServerInstalled::Absent;
+        let state_name = if server_absent {
+            "未導入"
+        } else {
+            serve.state()
+        };
+        let detail = if server_absent {
+            Some(
+                "サーバーが未導入です。上の［サーバーを導入］または［設定］から導入できます。"
+                    .to_owned(),
+            )
+        } else {
+            serve.detail(&url)
+        };
         let state = div()
             .id("server-state")
             .role(Role::Status)
             .aria_label(match &detail {
-                Some(detail) => format!("{}: {detail}", serve.state()),
-                None => serve.state().to_owned(),
+                Some(detail) => format!("{state_name}: {detail}"),
+                None => state_name.to_owned(),
             })
             .flex()
-            .flex_col()
-            .gap(SP_1)
-            // found by their own selectors, apart from the same words said of ComfyUI
+            .items_center()
+            .gap(SP_2)
+            .child(status_dot(theme, server_lamp))
+            .child(
+                div()
+                    .text_size(FS_BODY)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(relative(1.4))
+                    .child(text("サーバー")),
+            )
             .child(
                 div()
                     .debug_selector(move || format!("server-state:{state_name}"))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(gpui::relative(1.5))
+                    .text_size(FS_SM)
+                    .text_color(theme.muted)
+                    .line_height(relative(1.4))
                     .child(state_name),
+            );
+
+        let (can_start, can_stop) = (serve.can_start() && !server_absent, serve.can_stop());
+        let action_slot = if can_stop {
+            Some(
+                button(theme, "stop-serving", "停止", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_serving(cx))),
+            )
+        } else if can_start {
+            Some(
+                button(theme, "serve", "起動", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.serve(cx))),
+            )
+        } else {
+            None
+        };
+        let can_open_log = self
+            .serve_log
+            .as_deref()
+            .is_some_and(std::path::Path::is_file);
+        let log_toggle = (!self.serve_feed.is_empty() || can_open_log).then(|| {
+            let label = if self.open.server_log {
+                "ログを閉じる"
+            } else {
+                "ログ"
+            };
+            quiet_button(theme, "toggle-server-log", label, true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.open.server_log = !this.open.server_log;
+                    cx.notify();
+                },
+            ))
+        });
+
+        card(theme, "group-server", "サーバー")
+            .child(
+                row()
+                    .justify_between()
+                    .child(state)
+                    .child(row().children(action_slot).children(log_toggle)),
             )
             .children(detail.map(|detail| {
                 let selector = format!("server-detail:{detail}");
                 div()
                     .debug_selector(move || selector.clone())
                     .text_size(FS_SM)
-                    .line_height(gpui::relative(1.5))
+                    .font_features(tabular())
+                    .line_height(relative(1.5))
                     .text_color(theme.muted)
                     .child(detail)
-            }));
-        let (can_start, can_stop) = (serve.can_start(), serve.can_stop());
-        let can_open_log = self
-            .serve_log
-            .as_deref()
-            .is_some_and(std::path::Path::is_file);
-        let buttons = row()
-            .child(
-                button(theme, "serve", "起動", can_start).when(can_start, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.serve(cx)))
-                }),
-            )
-            .child(
-                button(theme, "stop-serving", "停止", can_stop).when(can_stop, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.stop_serving(cx)))
-                }),
-            )
-            .child(
-                button(theme, "server-log", "ログを開く", can_open_log).when(can_open_log, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(file) = &this.serve_log {
-                            this.machine.open(file, cx);
-                        }
-                    }))
-                }),
-            );
-        group(theme, "server", "サーバー")
-            .child(state)
-            .child(buttons)
+            }))
             .children(self.restart_notice(theme, "server", super::settings::SERVER, cx))
             .children(
                 serve
@@ -394,48 +492,35 @@ impl Launcher {
                     .clone()
                     .map(|why| trouble(theme, "server", why)),
             )
-            .when(!self.serve_feed.is_empty(), |group| {
-                group.child(log(theme, "server", &self.serve_feed))
-            })
+            .children(self.server_log_panel(theme, can_open_log, cx))
+    }
+
+    fn server_log_panel(
+        &self,
+        theme: &Theme,
+        can_open_log: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let has_log = !self.serve_feed.is_empty() || can_open_log;
+        (self.open.server_log && has_log).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(SP_2)
+                .when(!self.serve_feed.is_empty(), |c| {
+                    c.child(log(theme, "server", &self.serve_feed))
+                })
+                .when(can_open_log, |c| {
+                    c.child(row().child(
+                        quiet_button(theme, "server-log", "ログファイルを開く", true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(file) = &this.serve_log {
+                                    this.machine.open(file, cx);
+                                }
+                            }),
+                        ),
+                    ))
+                })
+        })
     }
 }
-
-/// A lamp: a dot in the colour of how its program stands, filled or a ring, with its name and
-/// the state in words.
-fn lamp_view(theme: &Theme, id: &str, name: &str, lamp: Lamp) -> impl IntoElement + use<> {
-    let look = lamp.look();
-    let colour: Hsla = match look.tone {
-        Tone::Ok => theme.ok,
-        Tone::Accent => theme.accent,
-        Tone::Danger => theme.danger,
-        Tone::Muted => theme.muted,
-    };
-    let said = format!("{name} {}", lamp.name());
-    let selector = format!("lamp-{id}");
-    div()
-        .id(SharedString::from(selector.clone()))
-        .debug_selector(move || selector.clone())
-        .role(Role::Status)
-        .aria_label(said.clone())
-        .flex()
-        .items_center()
-        .gap(SP_2)
-        .child(
-            div()
-                .flex_none()
-                .size(LAMP)
-                .rounded_full()
-                .border_2()
-                .border_color(colour)
-                .when(look.filled, |dot| dot.bg(colour)),
-        )
-        .child(
-            div()
-                .text_size(FS_SM)
-                .line_height(gpui::relative(1.5))
-                .child(text(said)),
-        )
-}
-
-/// The size of a lamp's dot.
-const LAMP: gpui::Pixels = px(12.);

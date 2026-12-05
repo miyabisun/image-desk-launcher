@@ -1,16 +1,9 @@
 //! Pictures of the launcher's window as GPUI draws it, with no display: the platform's real text
 //! system lays the window out and its real renderer (wgpu on Linux) draws the frame into an
-//! image. The window shows the folders a Windows user would see.
+//! image. Covers both themes (Sumi / Kinari), normal and minimum width (360x300), all three tabs
+//! (Home / Models / Settings), and representative states.
 //!
 //!   cargo run -p image-desk-launcher --example screenshot -- DIR
-//!
-//! writes into DIR, at a scale of 2 (as a display of 200%): `launcher-dark.png` (Sumi, the default
-//! folder, the launcher and the server of their latest releases), `launcher-light.png` (Kinari, a
-//! folder chosen on another drive, the server not installed yet), `launcher-narrow.png` (Sumi at
-//! the smallest size, with a long folder, a settings file that could not be read, and newer
-//! releases of both), `launcher-narrow-refused.png` (Kinari at the smallest size, GitHub refusing
-//! to tell the latest releases) and the whole page with the models, `launcher-whole.png` (Kinari)
-//! and `launcher-whole-narrow.png` (Sumi, at the smallest width).
 
 use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc};
 
@@ -22,7 +15,7 @@ use image_desk_launcher::{
     machine::{Machine, Stop, Tell},
     models::download::{self, Job},
     settings::{Settings, ThemeChoice},
-    ui::{Launcher, Places},
+    ui::{Launcher, Places, Tab},
     update::{
         self,
         release::{Latest, Os, Program},
@@ -30,24 +23,16 @@ use image_desk_launcher::{
     },
 };
 
-/// What would stop a piece of work: nothing is installed or started in the pictures.
 struct Idle;
 
-/// What the server beside the launcher and the latest releases are in a picture.
 #[derive(Clone, Copy)]
 enum Releases {
-    /// The launcher and the server are of their latest releases.
     Latest,
-    /// No server is installed yet.
     NoServer,
-    /// Both have newer releases.
     Newer,
-    /// GitHub refuses to tell the latest releases, its count of requests spent.
     Refused,
 }
 
-/// The machine of a picture: nothing is installed or started, and the update stands as
-/// `releases` says.
 struct Still {
     releases: Releases,
 }
@@ -143,40 +128,100 @@ impl Machine for Still {
     }
 }
 
+const SAMPLE_CATALOG: &str = "\
+files:
+  checkpoints/sample-sdxl.safetensors:
+    url: https://example.com/sample-sdxl.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 6500000000
+    role: model
+  diffusion_models/anima-turbo-v1.2.safetensors:
+    url: https://example.com/anima-turbo-v1.2.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 4184000000
+    role: model
+  text_encoders/qwen_3_06b_base.safetensors:
+    url: https://example.com/qwen_3_06b_base.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 1230000000
+    role: text_encoder
+  vae/qwen_image_vae.safetensors:
+    url: https://example.com/qwen_image_vae.safetensors
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 250000000
+    role: vae
+  ben3/ben3.pth:
+    url: https://example.com/ben3.pth
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    size: 464500000
+    role: model
+models:
+  - id: sample-sdxl
+    family: sdxl
+    name: Sample SDXL
+    files:
+      - path: checkpoints/sample-sdxl.safetensors
+    recommended: {width: 1024, height: 1024, steps: 20, cfg: 5, sampler: euler, scheduler: normal}
+    gacha: {cut: 0.3}
+  - id: anima-turbo-v1.2
+    family: anima
+    name: Anima Turbo v1.2
+    files:
+      - path: diffusion_models/anima-turbo-v1.2.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {width: 1024, height: 1024, steps: 20, cfg: 4, sampler: er_sde, scheduler: simple}
+    gacha: {cut: 0.4}
+tools:
+  - id: ben3
+    kind: ben3
+    name: BEN3
+    files:
+      - path: ben3/ben3.pth
+";
+
 struct Shot {
     file: &'static str,
     width: f32,
     height: f32,
+    tab: Tab,
     theme: ThemeChoice,
+    seed_catalog: bool,
     install_folder: Option<&'static str>,
     settings_trouble: Option<&'static str>,
     releases: Releases,
 }
 
-const SHOTS: [Shot; 6] = [
+const SHOTS: [Shot; 10] = [
     Shot {
-        file: "launcher-dark.png",
-        width: 600.,
-        height: 400.,
+        file: "home-dark.png",
+        width: 640.,
+        height: 640.,
+        tab: Tab::Home,
         theme: ThemeChoice::Dark,
+        seed_catalog: false,
         install_folder: None,
         settings_trouble: None,
         releases: Releases::Latest,
     },
     Shot {
-        file: "launcher-light.png",
-        width: 600.,
-        height: 400.,
+        file: "home-light.png",
+        width: 640.,
+        height: 640.,
+        tab: Tab::Home,
         theme: ThemeChoice::Light,
+        seed_catalog: false,
         install_folder: Some(r"D:\image-desk"),
         settings_trouble: None,
         releases: Releases::NoServer,
     },
     Shot {
-        file: "launcher-narrow.png",
+        file: "home-narrow-dark.png",
         width: 360.,
         height: 300.,
+        tab: Tab::Home,
         theme: ThemeChoice::Dark,
+        seed_catalog: false,
         install_folder: Some(r"E:\とても長い名前のフォルダ\image-desk-models-and-comfyui\置き場"),
         settings_trouble: Some(
             r"C:\Users\you\AppData\Roaming\image-desk\launcher.yaml: did not find expected ',' or ']'",
@@ -184,31 +229,81 @@ const SHOTS: [Shot; 6] = [
         releases: Releases::Newer,
     },
     Shot {
-        file: "launcher-narrow-refused.png",
+        file: "home-narrow-light.png",
         width: 360.,
         height: 300.,
+        tab: Tab::Home,
         theme: ThemeChoice::Light,
+        seed_catalog: false,
+        install_folder: None,
+        settings_trouble: None,
+        releases: Releases::NoServer,
+    },
+    Shot {
+        file: "models-dark.png",
+        width: 640.,
+        height: 760.,
+        tab: Tab::Models,
+        theme: ThemeChoice::Dark,
+        seed_catalog: true,
+        install_folder: None,
+        settings_trouble: None,
+        releases: Releases::Latest,
+    },
+    Shot {
+        file: "models-light-empty.png",
+        width: 640.,
+        height: 560.,
+        tab: Tab::Models,
+        theme: ThemeChoice::Light,
+        seed_catalog: false,
+        install_folder: None,
+        settings_trouble: None,
+        releases: Releases::Latest,
+    },
+    Shot {
+        file: "models-narrow-dark.png",
+        width: 360.,
+        height: 760.,
+        tab: Tab::Models,
+        theme: ThemeChoice::Dark,
+        seed_catalog: true,
+        install_folder: None,
+        settings_trouble: None,
+        releases: Releases::Latest,
+    },
+    Shot {
+        file: "settings-dark.png",
+        width: 640.,
+        height: 1120.,
+        tab: Tab::Settings,
+        theme: ThemeChoice::Dark,
+        seed_catalog: false,
         install_folder: None,
         settings_trouble: None,
         releases: Releases::Refused,
     },
     Shot {
-        file: "launcher-whole.png",
+        file: "settings-light.png",
         width: 640.,
-        height: 1400.,
+        height: 920.,
+        tab: Tab::Settings,
         theme: ThemeChoice::Light,
-        install_folder: None,
+        seed_catalog: false,
+        install_folder: Some(r"E:\とても長い名前のフォルダ\image-desk-models-and-comfyui\置き場"),
         settings_trouble: None,
         releases: Releases::Latest,
     },
     Shot {
-        file: "launcher-whole-narrow.png",
+        file: "settings-narrow-light.png",
         width: 360.,
-        height: 2000.,
-        theme: ThemeChoice::Dark,
-        install_folder: None,
+        height: 980.,
+        tab: Tab::Settings,
+        theme: ThemeChoice::Light,
+        seed_catalog: false,
+        install_folder: Some(r"E:\とても長い名前のフォルダ\image-desk-models-and-comfyui\置き場"),
         settings_trouble: None,
-        releases: Releases::Latest,
+        releases: Releases::Refused,
     },
 ];
 
@@ -234,29 +329,31 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
         Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
-    // the settings of the server the window writes go to a folder let go of at the end
-    let server = tempfile::tempdir()?;
-    let places = Places {
-        // never written: nothing is chosen in the pictures
-        settings: std::env::temp_dir().join("image-desk-launcher-screenshot.yaml"),
-        default_folder: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
-        server_settings: server.path().join("config.yaml"),
-        server_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk.exe"),
-        server_state: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
-        launcher_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk-launcher.exe"),
-        update_host: update::release::GITHUB.to_owned(),
-        os: Os::Windows,
-    };
     for shot in &SHOTS {
+        let dir = tempfile::tempdir()?;
+        let settings_path = dir.path().join("launcher.yaml");
+        if shot.seed_catalog {
+            std::fs::write(dir.path().join("catalog.yaml"), SAMPLE_CATALOG)?;
+        }
+        let places = Places {
+            settings: settings_path,
+            default_folder: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
+            server_settings: dir.path().join("config.yaml"),
+            server_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk.exe"),
+            server_state: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
+            launcher_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk-launcher.exe"),
+            update_host: update::release::GITHUB.to_owned(),
+            os: Os::Windows,
+        };
         let settings = Settings {
             theme: shot.theme,
             install_folder: shot.install_folder.map(PathBuf::from),
             ..Settings::default()
         };
-        let places = places.clone();
+        let tab = shot.tab;
         let window = cx.open_window(size(px(shot.width), px(shot.height)), |window, cx| {
             cx.new(|cx| {
-                Launcher::new(
+                let mut view = Launcher::new(
                     places,
                     settings,
                     shot.settings_trouble.map(str::to_owned),
@@ -265,7 +362,9 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
                     }),
                     window,
                     cx,
-                )
+                );
+                view.select_tab(tab, cx);
+                view
             })
         })?;
         cx.run_until_parked();

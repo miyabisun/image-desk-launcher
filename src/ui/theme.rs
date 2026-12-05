@@ -1,7 +1,9 @@
 //! The design tokens of `DESIGN.md` for the window: Sumi (dark) and Kinari (light), chosen in
 //! the window or following the system (自動).
 
-use gpui::{Hsla, Pixels, WindowAppearance, px, rgb, rgba};
+use std::sync::Arc;
+
+use gpui::{FontFeatures, Hsla, Pixels, WindowAppearance, px, rgb, rgba};
 
 use crate::settings::ThemeChoice;
 
@@ -19,6 +21,8 @@ pub const FS_BODY: Pixels = px(16.);
 pub const FS_LABEL: Pixels = px(15.);
 pub const FS_SM: Pixels = px(14.);
 
+/// The single-row fixed header height.
+pub const HEADER_HEIGHT: Pixels = px(44.);
 /// The bar of progress: 8px high.
 pub const PROGRESS_HEIGHT: Pixels = px(8.);
 /// The bar along the right edge of a page taller than the window: a 6px thumb in it.
@@ -44,6 +48,12 @@ pub const FONT: &str = "Yu Gothic UI";
 #[cfg(not(windows))]
 pub const FONT: &str = ".SystemUIFont";
 
+/// Tabular numerals (`tnum`) for byte sizes, versions, ports, and elapsed times.
+#[must_use]
+pub fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub dark: bool,
@@ -53,8 +63,11 @@ pub struct Theme {
     pub muted: Hsla,
     pub border: Hsla,
     pub accent: Hsla,
+    pub accent_hover: Hsla,
+    pub on_accent: Hsla,
     pub accent_subtle: Hsla,
     pub danger: Hsla,
+    pub danger_subtle: Hsla,
     pub hover: Hsla,
     /// A program that answers: the one colour of things going as they should.
     pub ok: Hsla,
@@ -71,8 +84,11 @@ impl Theme {
             muted: rgb(0x009a_9a9a).into(),
             border: rgb(0x0033_3333).into(),
             accent: rgb(0x00e0_a800).into(),
+            accent_hover: rgb(0x00c9_9700).into(),
+            on_accent: rgb(0x0019_1919).into(),
             accent_subtle: rgba(0xe0a8_0026).into(),
             danger: rgb(0x00ff_6b6b).into(),
+            danger_subtle: rgb(0x003a_1a1a).into(),
             hover: rgb(0x0033_3333).into(),
             ok: rgb(0x004d_d6a1).into(),
         }
@@ -88,8 +104,11 @@ impl Theme {
             muted: rgb(0x006f_6257).into(),
             border: rgb(0x00e3_d9c9).into(),
             accent: rgb(0x009a_6a00).into(),
+            accent_hover: rgb(0x0082_5900).into(),
+            on_accent: rgb(0x00ff_fdf8).into(),
             accent_subtle: rgba(0x9a6a_001a).into(),
             danger: rgb(0x009c_2b1d).into(),
+            danger_subtle: rgb(0x00f9_e9e4).into(),
             hover: rgba(0x9a6a_001a).into(),
             ok: rgb(0x002a_9d6e).into(),
         }

@@ -1,9 +1,6 @@
-//! The window: at its top, which stays in view, a lamp each for ComfyUI and the server, the
-//! button that starts both and the one that opens the desk in the browser (`server`); ComfyUI,
-//! installed, started and stopped with where it stands, how far its install is and what it
-//! writes out; the server, started and stopped likewise; the models of the catalogs, fetched and
-//! removed (`models`); where the desk is installed, with the folder changed through the system's
-//! folder picker or put back to the default; and the theme. Every choice is kept at once.
+//! The launcher window: a single-row fixed header with three tabs (`ホーム`, `モデル`, `設定`)
+//! and compact status dots, a conditional update banner when action or confirmation is needed,
+//! and tab content organised with cards and clear button hierarchy.
 
 mod models;
 mod scrollbar;
@@ -12,6 +9,7 @@ mod settings;
 mod text_input;
 mod theme;
 mod update;
+mod view_model;
 // The window's tests find what is drawn by its `debug_selector`, which GPUI records in debug
 // builds alone: built with `--release` they would find nothing, so they are not built there.
 #[cfg(test)]
@@ -31,7 +29,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement as _, PathPromptOptions, Pixels, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, div, prelude::FluentBuilder as _, px, size,
+    WindowBounds, WindowOptions, actions, div, prelude::FluentBuilder as _, px, relative, size,
 };
 use image_desk_catalog::Catalog;
 use image_desk_paths::System;
@@ -49,9 +47,14 @@ use crate::{
 };
 
 pub use self::theme::Theme;
+pub use self::view_model::Tab;
 use self::{
-    theme::{FONT, FS_BODY, FS_SM, RADIUS_SM, SCROLLBAR, SP_1, SP_2, SP_3, SP_4, SP_5},
-    widgets::{button, choice, group, log, note, progress, row, text, trouble},
+    theme::{FONT, FS_BODY, FS_SM, RADIUS_SM, SCROLLBAR, SP_2, SP_3, SP_4, SP_5, tabular},
+    view_model::ModelFilter,
+    widgets::{
+        button, card, choice, destructive_button, log, note, progress, quiet_button, row, section,
+        status_dot, text, trouble,
+    },
 };
 
 actions!(launcher, [FocusNext, FocusPrev]);
@@ -170,10 +173,21 @@ struct Uninstall {
     kept: Vec<(&'static str, PathBuf)>,
 }
 
+/// Collapsible UI panels toggled by the user.
+#[derive(Debug, Default)]
+struct Disclosures {
+    comfy_log: bool,
+    server_log: bool,
+    catalog_url: bool,
+}
+
 pub struct Launcher {
     places: Places,
     settings: Settings,
     machine: Rc<dyn Machine>,
+    tab: Tab,
+    model_filter: ModelFilter,
+    open: Disclosures,
     comfy: Comfy,
     /// What stops the install or ComfyUI going on.
     activity: Option<Box<dyn Stop>>,
@@ -299,6 +313,9 @@ impl Launcher {
             places,
             settings,
             machine,
+            tab: Tab::Home,
+            model_filter: ModelFilter::All,
+            open: Disclosures::default(),
             comfy: Comfy::found(Installed::Nothing),
             confirming: None,
             activity: None,
@@ -352,6 +369,20 @@ impl Launcher {
         launcher
     }
 
+    /// Switches the active top-level tab and resets scroll position.
+    pub fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        if tab == Tab::Settings {
+            self.revert_settings(cx);
+            self.form.home_address = self.machine.home_address();
+        }
+        self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     /// Where ComfyUI and what it runs in are in the install folder.
     #[must_use]
     pub fn layout(&self) -> Layout {
@@ -363,6 +394,7 @@ impl Launcher {
     fn look_at_folder(&mut self) {
         self.comfy = Comfy::found(self.installed());
         self.feed.clear();
+        self.open.comfy_log = false;
         self.log_file = install::last_log(&self.layout());
         self.confirming = None;
         self.removing = None;
@@ -417,13 +449,14 @@ impl Launcher {
     }
 
     /// Installs ComfyUI into the install folder, from where an install before stopped.
-    fn install(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn install(&mut self, cx: &mut Context<Self>) {
         if !self.comfy.begin_install() {
             return;
         }
         let layout = self.layout();
         tracing::info!("install into {}", layout.root().display());
         self.log_file = Some(layout.logs().join("install.log"));
+        self.open.comfy_log = true;
         let tell = self.listen(cx);
         self.activity = Some(self.machine.install(plan(&layout), layout, tell));
         self.tick(cx);
@@ -500,6 +533,9 @@ impl Launcher {
             Event::Exited(ref how) => {
                 tracing::info!("ComfyUI ended: {how}");
                 self.comfy.apply(&event);
+                if matches!(self.comfy.phase, Phase::Crashed(_)) {
+                    self.open.comfy_log = true;
+                }
                 self.activity = None;
                 self.answers.comfyui = false;
             }
@@ -629,8 +665,6 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let folder = SharedString::from(self.install_folder().display().to_string());
-        // Nothing changes the folder while the picker is open, nor while ComfyUI is installed
-        // or runs in it, nor while a model is fetched into it; the default cannot be put back.
         let can_change = !self.choosing && self.comfy.can_change_folder() && self.queue.idle();
         let can_reset = can_change && self.settings.install_folder.is_some();
         let change = button(theme, "change-folder", "変更…", can_change).when(can_change, |b| {
@@ -639,34 +673,40 @@ impl Launcher {
         let reset = button(theme, "reset-folder", "既定に戻す", can_reset).when(can_reset, |b| {
             b.on_click(cx.listener(|this, _, _, cx| this.reset_folder(cx)))
         });
-        group(theme, "install", "インストール先")
-            .child(note(theme, INSTALL_NOTE))
-            .child(
-                div()
-                    .id("install-folder")
-                    .debug_selector(|| "install-folder".to_owned())
-                    .role(Role::Label)
-                    .aria_label(folder.clone())
-                    .px(SP_3)
-                    .py(SP_2)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(RADIUS_SM)
-                    .bg(theme.surface_raised)
-                    .text_size(FS_BODY)
-                    .line_height(gpui::relative(1.5))
-                    .child(text(folder)),
-            )
-            .child(row().child(change).child(reset))
-            .children(
-                self.folder_trouble
-                    .clone()
-                    .map(|message| trouble(theme, "folder", message)),
-            )
+        section(theme, "install", "インストール先").child(
+            card(theme, "card-install", "インストール先")
+                .child(note(theme, INSTALL_NOTE))
+                .child(
+                    div()
+                        .id("install-folder")
+                        .debug_selector(|| "install-folder".to_owned())
+                        .role(Role::Label)
+                        .aria_label(folder.clone())
+                        .px(SP_3)
+                        .py(SP_2)
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded(RADIUS_SM)
+                        .bg(theme.surface)
+                        .text_size(FS_SM)
+                        .line_height(relative(1.5))
+                        .child(text(folder)),
+                )
+                .child(row().child(change).child(reset))
+                .children(
+                    self.folder_trouble
+                        .clone()
+                        .map(|message| trouble(theme, "folder", message)),
+                ),
+        )
     }
 
-    fn comfyui_group(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// ComfyUI status card on the home tab: dot + name + state, 1-slot state toggle + quiet log
+    /// toggle, progress bar, restart notice, low-frequency quiet uninstall, confirmation panel,
+    /// failure line, and collapsible log box.
+    fn comfyui_card(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let comfy = &self.comfy;
+        let [(_, _, comfy_lamp), _] = self.lamps();
         let url = self.comfyui_url();
         let detail = comfy.detail(&url);
         let took = self
@@ -681,84 +721,140 @@ impl Launcher {
                 None => comfy.state().to_owned(),
             })
             .flex()
-            .flex_col()
-            .gap(SP_1)
+            .items_center()
+            .gap(SP_2)
+            .child(status_dot(theme, comfy_lamp))
             .child(
                 div()
+                    .text_size(FS_BODY)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(gpui::relative(1.5))
-                    .child(text(comfy.state())),
+                    .line_height(relative(1.4))
+                    .child(text("ComfyUI")),
             )
-            .children(detail.map(|detail| {
+            .child(
                 div()
-                    .debug_selector(|| "comfyui-detail".to_owned())
                     .text_size(FS_SM)
-                    .line_height(gpui::relative(1.5))
                     .text_color(theme.muted)
-                    .child(text(detail))
-                    .children(took.map(text))
-            }));
-        let (can_install, can_start, can_stop) =
-            (comfy.can_install(), comfy.can_start(), comfy.can_stop());
-        let can_open_log = self.log_file.as_deref().is_some_and(Path::is_file);
-        let can_uninstall = comfy.can_uninstall() && self.confirming.is_none();
-        let buttons = row()
-            .child(
-                button(theme, "install", comfy.install_label(), can_install)
-                    .when(can_install, |b| {
-                        b.on_click(cx.listener(|this, _, _, cx| this.install(cx)))
-                    }),
-            )
-            .child(
-                button(theme, "start", "起動", can_start).when(can_start, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.start(cx)))
-                }),
-            )
-            .child(button(theme, "stop", "停止", can_stop).when(can_stop, |b| {
-                b.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-            }))
-            .child(
-                button(theme, "open-log", "ログを開く", can_open_log).when(can_open_log, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(file) = &this.log_file {
-                            this.machine.open(file, cx);
-                        }
-                    }))
-                }),
-            )
-            .child(
-                button(theme, "uninstall", "アンインストール", can_uninstall)
-                    .when(can_uninstall, |b| {
-                        b.on_click(cx.listener(|this, _, _, cx| this.ask_uninstall(cx)))
-                    }),
+                    .line_height(relative(1.4))
+                    .child(text(comfy.state())),
             );
+
+        let action_slot = self.comfyui_action(theme, cx);
+        let can_open_log = self.log_file.as_deref().is_some_and(Path::is_file);
+        let log_toggle = (!self.feed.is_empty() || can_open_log).then(|| {
+            let label = if self.open.comfy_log {
+                "ログを閉じる"
+            } else {
+                "ログ"
+            };
+            quiet_button(theme, "toggle-comfy-log", label, true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.open.comfy_log = !this.open.comfy_log;
+                    cx.notify();
+                },
+            ))
+        });
+
+        let can_uninstall = comfy.can_uninstall() && self.confirming.is_none();
+        let uninstall = can_uninstall.then(|| {
+            quiet_button(theme, "uninstall", "アンインストール", true)
+                .on_click(cx.listener(|this, _, _, cx| this.ask_uninstall(cx)))
+        });
+
         let confirm = self
             .confirming
             .as_ref()
             .filter(|_| comfy.can_uninstall())
             .map(|asked| Self::confirm_uninstall(asked, theme, cx));
-        group(theme, "comfyui", "ComfyUI")
-            .when(comfy.introduces(), |group| {
-                group.child(note(theme, COMFYUI_NOTE))
-            })
-            .child(state)
+
+        card(theme, "group-comfyui", "ComfyUI")
+            .child(
+                row()
+                    .justify_between()
+                    .child(state)
+                    .child(row().children(action_slot).children(log_toggle)),
+            )
+            .when(comfy.introduces(), |c| c.child(note(theme, COMFYUI_NOTE)))
+            .children(detail.map(|detail| {
+                div()
+                    .debug_selector(|| "comfyui-detail".to_owned())
+                    .text_size(FS_SM)
+                    .font_features(tabular())
+                    .line_height(relative(1.5))
+                    .text_color(theme.muted)
+                    .child(text(detail))
+                    .children(took.map(text))
+            }))
             .children(
                 comfy
                     .progress()
                     .map(|done| progress(theme, "comfyui", done)),
             )
-            .child(buttons)
             .children(self.restart_notice(theme, "comfyui", settings::COMFYUI, cx))
-            .children(confirm)
             .children(
                 comfy
                     .trouble
                     .clone()
                     .map(|message| trouble(theme, "comfyui", message)),
             )
-            .when(!self.feed.is_empty(), |group| {
-                group.child(log(theme, "comfyui", &self.feed))
-            })
+            .children(uninstall.map(|btn| row().child(btn)))
+            .children(confirm)
+            .children(self.comfyui_log_panel(theme, can_open_log, cx))
+    }
+
+    fn comfyui_action(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let comfy = &self.comfy;
+        if comfy.can_stop() {
+            Some(
+                button(theme, "stop", "停止", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+            )
+        } else if comfy.can_start() {
+            Some(
+                button(theme, "start", "起動", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+            )
+        } else if comfy.can_install() {
+            Some(
+                button(theme, "install", comfy.install_label(), true)
+                    .on_click(cx.listener(|this, _, _, cx| this.install(cx))),
+            )
+        } else {
+            None
+        }
+    }
+
+    fn comfyui_log_panel(
+        &self,
+        theme: &Theme,
+        can_open_log: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let has_log = !self.feed.is_empty() || can_open_log;
+        (self.open.comfy_log && has_log).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(SP_2)
+                .when(!self.feed.is_empty(), |c| {
+                    c.child(log(theme, "comfyui", &self.feed))
+                })
+                .when(can_open_log, |c| {
+                    c.child(row().child(
+                        quiet_button(theme, "open-log", "ログファイルを開く", true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(file) = &this.log_file {
+                                    this.machine.open(file, cx);
+                                }
+                            }),
+                        ),
+                    ))
+                })
+        })
     }
 
     /// The view, the whole page and how far down it is scrolled, as last laid out.
@@ -773,7 +869,6 @@ impl Launcher {
     fn page_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (view, content, scrolled) = self.page_extent();
         let (top, length) = scrollbar::thumb(view, content, scrolled)?;
-        // muted, at less than full strength until it is pointed at or held
         let (muted, held) = (theme.muted, self.dragging.is_some());
         Some(
             div()
@@ -827,7 +922,8 @@ impl Launcher {
         cx.notify();
     }
 
-    /// The question before an uninstall: what goes, what stays, and the two answers.
+    /// The question before an uninstall: what goes, what stays, and the two answers (destructive
+    /// confirm + secondary cancel).
     fn confirm_uninstall(
         asked: &Uninstall,
         theme: &Theme,
@@ -856,21 +952,20 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(SP_3)
-            .px(SP_3)
-            .py(SP_3)
+            .p(SP_3)
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.danger)
             .rounded(RADIUS_SM)
-            .bg(theme.surface_raised)
+            .bg(theme.surface)
             .text_size(FS_SM)
-            .line_height(gpui::relative(1.5))
+            .line_height(relative(1.5))
             .child(text("ComfyUI をアンインストールしますか？"))
             .child(list("消える物", &asked.removed))
             .child(list("残る物", &asked.kept))
             .child(
                 row()
                     .child(
-                        button(theme, "uninstall-go", "アンインストールする", true)
+                        destructive_button(theme, "uninstall-go", "アンインストールする", true)
                             .on_click(cx.listener(|this, _, _, cx| this.uninstall(cx))),
                     )
                     .child(button(theme, "uninstall-cancel", "やめる", true).on_click(
@@ -887,12 +982,17 @@ impl Launcher {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        group(theme, "theme", "テーマ").child(row().id("themes").role(Role::RadioGroup).children(
-            ThemeChoice::ALL.into_iter().map(|(option, name)| {
-                choice(theme, name, name, self.settings.theme == option)
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_theme(option, cx)))
-            }),
-        ))
+        section(theme, "theme", "テーマ").child(
+            card(theme, "card-theme", "テーマ").child(
+                row().id("themes").role(Role::RadioGroup).children(
+                    ThemeChoice::ALL.into_iter().map(|(option, name)| {
+                        choice(theme, name, name, self.settings.theme == option).on_click(
+                            cx.listener(move |this, _, _, cx| this.choose_theme(option, cx)),
+                        )
+                    }),
+                ),
+            ),
+        )
     }
 }
 
@@ -909,6 +1009,9 @@ impl Render for Launcher {
             &self.catalog_field,
             &self.form.server_port,
             &self.form.comfyui_port,
+            &self.form.llm_url,
+            &self.form.llm_model,
+            &self.form.llm_key,
         ] {
             field.update(cx, |field, _| field.set_theme(theme));
         }
@@ -948,8 +1051,8 @@ impl Render for Launcher {
             )
             .flex()
             .flex_col()
-            // the top stays in view; the page under it scrolls, with its bar beside it
-            .child(self.top_bar(&theme, cx))
+            // the 44px header stays fixed; the tab body under it scrolls
+            .child(self.header_bar(&theme, window, cx))
             .child(
                 div()
                     .relative()
@@ -964,7 +1067,11 @@ impl Render for Launcher {
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .gap(SP_5)
+                            .gap(if self.tab == Tab::Settings {
+                                SP_5
+                            } else {
+                                SP_4
+                            })
                             .p(SP_4)
                             .children(
                                 self.settings_trouble
@@ -976,13 +1083,15 @@ impl Render for Launcher {
                                     .clone()
                                     .map(|message| trouble(&theme, "server-settings", message)),
                             )
-                            .map(|page| {
-                                if self.form.open {
+                            .children(self.update_banner(&theme, cx))
+                            .map(|page| match self.tab {
+                                Tab::Home => page
+                                    .child(self.hero_card(&theme, cx))
+                                    .child(self.comfyui_card(&theme, cx))
+                                    .child(self.server_card(&theme, cx)),
+                                Tab::Models => page.child(self.models_page(&theme, window, cx)),
+                                Tab::Settings => {
                                     page.children(self.settings_page(&theme, window, cx))
-                                } else {
-                                    page.child(self.comfyui_group(&theme, cx))
-                                        .child(self.server_group(&theme, cx))
-                                        .child(self.models_group(&theme, window, cx))
                                 }
                             }),
                     )

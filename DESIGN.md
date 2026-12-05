@@ -5,6 +5,8 @@ description: image-desk を Windows で導入・起動するランチャーの�
 colors:
   primary: "#9a6a00"
   accent: "#9a6a00"
+  accent-hover: "#825900"
+  on-accent: "#fffdf8"
   accent-subtle: "rgba(154, 106, 0, 0.10)"
   surface: "#faf6ef"
   surface-raised: "#fffdf8"
@@ -12,6 +14,7 @@ colors:
   muted: "#6f6257"
   border: "#e3d9c9"
   danger: "#9c2b1d"
+  danger-subtle: "#f9e9e4"
   hover-1: "rgba(154, 106, 0, 0.10)"
   ok: "#2a9d6e"
 typography:
@@ -45,13 +48,30 @@ spacing:
   sp-4: 16px
   sp-5: 24px
 components:
-  status-band:
+  header-bar:
     backgroundColor: "{colors.surface-raised}"
     textColor: "{colors.on-surface}"
-    padding: 12px
-  button:
+    height: 44px
+  card:
     backgroundColor: "{colors.surface-raised}"
     textColor: "{colors.on-surface}"
+    rounded: "{rounded.sm}"
+    padding: 16px
+  button-primary:
+    backgroundColor: "{colors.accent}"
+    textColor: "{colors.on-accent}"
+    typography: "{typography.label}"
+    rounded: "{rounded.sm}"
+    padding: 8px
+  button-secondary:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.label}"
+    rounded: "{rounded.sm}"
+    padding: 8px
+  button-destructive:
+    backgroundColor: "{colors.danger-subtle}"
+    textColor: "{colors.danger}"
     typography: "{typography.label}"
     rounded: "{rounded.sm}"
     padding: 8px
@@ -62,13 +82,13 @@ components:
     rounded: "{rounded.sm}"
     padding: 8px
   text-field:
-    backgroundColor: "{colors.surface-raised}"
+    backgroundColor: "{colors.surface}"
     textColor: "{colors.on-surface}"
     typography: "{typography.label}"
     rounded: "{rounded.sm}"
     padding: 8px
   number-field:
-    backgroundColor: "{colors.surface-raised}"
+    backgroundColor: "{colors.surface}"
     textColor: "{colors.on-surface}"
     typography: "{typography.label}"
     rounded: "{rounded.sm}"
@@ -81,7 +101,7 @@ components:
   lamp-running:
     backgroundColor: "{colors.ok}"
     rounded: "{rounded.full}"
-    size: 12px
+    size: 10px
   progress:
     backgroundColor: "{colors.border}"
     rounded: "{rounded.sm}"
@@ -95,7 +115,7 @@ components:
     rounded: "{rounded.sm}"
     width: 6px
   log-box:
-    backgroundColor: "{colors.surface-raised}"
+    backgroundColor: "{colors.surface}"
     textColor: "{colors.muted}"
     typography: "{typography.body-sm}"
     rounded: "{rounded.sm}"
@@ -114,18 +134,13 @@ components:
 
 ## Overview
 
-Windows で ComfyUI・モデル・image-desk のサーバーを導入し、起動・停止し、ページをブラウザで開き、
-自分とサーバーを更新する窓である。主役は動かすプログラムの状態と、次に押す操作とする。
-説明は要る間だけ出し、済んだ後まで常設しない。
-
-窓は純RustとGPUIで描くネイティブ窓で、WebViewを持たない。
-本書は `rust-svelte-template` の共通原本から派生した image-desk の意匠を、この窓のために
-単独で持つ。以後はこの製品が所有し、原本や image-desk のページの更新を自動で取り込まない。
-色・余白・角丸・文字の役割の値は `src/ui/theme.rs` の一箇所に置き、本書と同時に変える。
+Windows で ComfyUI・モデル・image-desk のサーバーを導入・起動・更新するネイティブ窓（純 Rust + GPUI、WebView なし）の意匠規則を定める。
+主役は現在の稼働状態と次の一手であり、不要な常設説明・無効ボタンの羅列を避ける。
+色・余白・角丸・文字役割の値は `src/ui/theme.rs` に集約し、本書と同期して維持する。
 
 ## Colors
 
-暗色はSumi、明色はKinariとする。Sumiから設計し、両方で検証する。frontmatterはKinariの値を持つ。
+暗色は Sumi、明色は Kinari とする。Sumi から設計し、両テーマでコントラスト（通常文字 4.5:1 以上、境界・UI 部品 3:1 以上）を満たす。frontmatter は Kinari の値を持つ。
 
 | 役割 | Kinari | Sumi |
 |---|---|---|
@@ -135,110 +150,60 @@ Windows で ComfyUI・モデル・image-desk のサーバーを導入し、起�
 | muted | #6f6257 | #9a9a9a |
 | border | #e3d9c9 | #333333 |
 | accent / primary | #9a6a00 | #e0a800 |
+| accent-hover | #825900 | #c99700 |
+| on-accent | #fffdf8 | #191919 |
 | accent-subtle | rgba(154,106,0,.10) | rgba(224,168,0,.15) |
 | danger | #9c2b1d | #ff6b6b |
+| danger-subtle | #f9e9e4 | #3a1a1a |
 | hover-1 | rgba(154,106,0,.10) | #333333 |
 | ok | #2a9d6e | #4dd6a1 |
 
-`primary` はlint用に `accent` と同値を持つ。製品の色名はaccentを使う。
-背景・補助情報・通常操作は無彩色を基本とする。ホバーにはhover-1を使い、accent-subtleを流用しない。
-アクセントは処理の途中、フォーカス、選んだ選択肢、オンの切り替え、進み具合の済んだ分に使う。
-dangerは失敗に使う。okはこの窓だけが持つ副アクセントで、プログラムが応答している
-（正常に動き続けている）ことだけに使い、操作や選択には使わない。正常な状態をaccentやdangerで示さない。
-色の意味は文字・形・アクセシビリティ属性でも示す。通常文字は両テーマでWCAG AAの4.5:1以上を保つ。
-
-テーマは自動・ライト・ダークを窓の中で選び、設定ファイルに保存して次の起動に残す。
-自動ではOSの明暗に従い、変わればその場で切り替える。
+- `primary` は lint 用に `accent` と同値を持つ。製品側の色名は `accent` を使う。
+- 背景・補助情報・通常操作は無彩色を基本とし、ホバーには `hover-1` を使う（`accent-subtle` を流用しない）。
+- `accent` は画面唯一の Primary 操作、選択中タブ・選択肢、オンのスイッチ、進捗バー、キーボードフォーカスに使う。
+- `danger` は失敗と破壊操作確認に、`ok` はプログラムが正常応答している状態表示のみに使う。
+- 色の意味は必ず文字・形・アクセシビリティ属性と併用する。
 
 ## Typography
 
-書体はOSのUIフォントとし、Windowsでは日本語を持つYu Gothic UIを使う。Webフォントを持ち込まない。
-サイズ・太さ・行高はfrontmatterの4役割を使う。グループの見出しはtitle、本文と項目の名前はbody、
-ボタン・選択肢・入力欄はlabel、補足・状態の文・失敗はbody-smとする。
-項目の名前と状態名はbodyをsemiboldに、設定の項目名はbodyをmediumにして、階層を色と太さで示す。
-独自のサイズを増やさない。
+- 書体は OS の UI フォント（Windows は `Yu Gothic UI`）を使い、Web フォントを持ち込まない。
+- サイズ役割は frontmatter の 4 種（`title` 17px / `body` 16px / `label` 15px / `body-sm` 14px）のみとし、独自のサイズを増やさない。
+- 容量・ポート番号・バージョン・経過時間など数値比較が起きる箇所は `tnum`（等幅数字）を適用する。
 
 ## Layout
 
-- アプリ名は窓のタイトルバーが示す。窓の中にheaderを置かない。
-- 窓の最上部に状態の帯を置き、本文がスクロールしても動かさない。帯はsurface-raisedの面に下辺1pxの枠を引き、
-  左右16px・上下12pxの余白を取る。左に動かすプログラムごとのランプ、右に全体へ効く主な操作（すべてを起動する操作と
-  ブラウザで開く操作）と設定を開く操作を並べ、狭い窓では次の行へ折り返す。ブラウザで開けるようになるまで、押せない理由・
-  足りない物・次にすることをその下にmutedのbody-smの1文で書き、開けるようになったら消す。帯の操作も使えない間は場所を残す。
-- ランプの行の下に、ランチャーとサーバーそれぞれのバージョンと、どちらに新しいバージョンがあるか・サーバーが未導入かを
-  body-smの1文で、右に更新の操作を並べる。最新のバージョンを確かめられないことは、短い理由とともに同じ1文の末尾に書く。
-  導入と更新は1つの操作で、新しい物だけを取る。更新の失敗はdanger、前の更新の結果はmutedの1文でその下に書き、帯の外に出さない。
-  Releaseがまだ無いことは正常な状態として、失敗の色や文にしない。
-- 本文は16pxの余白の1列とする。グループは見出し（title）・mutedのbody-smの短い説明・内容の順に縦に並べ、
-  グループ同士を24px空ける。窓より高いときは本文が縦にスクロールし、本文のつまみは帯の下から始める。
-- 最小の窓は360×300とし、この幅でも操作部品が左右16pxの余白の内に収まる。
-- 余白は4/8/12/16/24pxを使う。ボタンの横14pxと、一覧の種類同士の20pxは部品固有の値とする。
+- 最上部に高さ 44px の 1 行固定ヘッダーを置き、左にタブ（ホーム / モデル / 設定）、右に稼働ドットと短い要約を並べる。狭幅（440px 未満）では要約文字を隠してドットのみとし、1 行を維持する。
+- 更新通知バナーは行動または結果確認が必要な間だけ本文最上部に出し、通常時は常設しない。
+- 本文は左右 16px 余白の 1 列とし、セクション・カード間を 16px〜24px、カード内要素間を 12px で統一する。
+- 最小窓サイズ（360×300）でもすべての操作部品が左右 16px の余白内に収まる。
 
 ## Elevation & Depth
 
-階層は面の濃淡と1pxの境界で示し、影を使わない。重ねる面（モーダル・ドロップダウン）を作らない。
-キーボードで移ったフォーカスは輪郭を描かずに枠の色をaccentにする。ポインタで押した物には付けない。
+- 階層は面の濃淡（`surface` / `surface-raised`）と 1px 境界（`border`）で示し、ドロップシャドウを使わない。
+- 重ねる面（モーダル・ドロップダウン）を作らず、確認パネルやログ枠はカード内へインライン展開する。
+- キーボードフォーカスは `focus_visible` で境界色（またはタブの背景）を明確に変え、ポインタ操作時には残さない。
 
 ## Shapes
 
-角丸は6pxとする。円はランプと切り替えの溝・つまみにだけ使い、円形のボタンを作らない。
+- 角丸は 6px（`sm`）に統一する。円（`full`）は状態ドットとスイッチの溝・つまみにだけ使う。
 
 ## Components
 
-- ランプは直径12pxの丸と「<名前> <状態名>」のbody-smの文字を並べる。応答している間はokで塗り、
-  起動して応答を待つ間はaccentの輪、応答が無くなったらdangerの輪、自ら終了したらdangerで塗り、
-  止まっている間はmutedの輪にする。色と塗りの組で状態を見分けられるようにし、色だけで伝えず、状態名を必ず書く。
-- 動いている状態と、そこへ向かう途中の状態には別の状態名を付ける。途中は「〜しています」と書き、
-  帯とグループで同じ状態を同じ名前で呼ぶ。
-- 状態はsemiboldのbodyの短い状態名と、mutedのbody-smの補足を縦に並べて示す。
-- 本文のつまみは右端に幅6px・6px角丸で、mutedを不透明度60%、ホバーとドラッグ中は100%で描く。
-  ドラッグで動かせる。本文が窓に収まるときは出さない。
-- 通常ボタンはsurface-raisedの面・1pxのborderの枠・6px角丸・上下8px左右14pxの余白とlabelの文字を使い、
-  ホバーはhover-1とする。使えないボタンは場所を残して不透明度50%にし、フォーカスもクリックも受けない。
-- 一つを選ぶ選択肢はボタンと同じ形で横に並べ、選んだ物をaccent-subtleの面とaccentの枠で示す。
-  支援技術にはラジオボタンとして選択状態を渡す。
-- Tab・Shift+Tabで操作部品を順に巡り、Enter・Spaceで押せる。
-- グループの中の一覧は種類ごとにmutedのbody-smをsemiboldにした小見出しでまとめ、種類同士を20px、項目同士を12px空ける。
-  項目は名前（semiboldのbody）と操作のボタンを1行に置き、狭い窓ではボタンを次の行へ折り返す。
-  その下に状態名と補足をmutedのbody-smの1つの文として続け、進み具合の帯・失敗・確認の面をその項目の下に置く。
-  使えない操作のボタンも場所を残す。
-- 1行の入力欄はボタンと同じ面・枠・角丸・余白とlabelの文字を使い、フォーカス中は枠をaccentにする。
-  空のあいだはmutedの文字で何を入れるかを示し、Enterで隣の実行ボタンと同じことをする。
-  入力欄と、それを使うボタンを1行に並べ、狭い窓では折り返す。キーのような秘密の値の欄は
-  1文字ごとに「•」を出して中身を伏せ、写しも切り取りもさせない。数の欄は同じ形で、幅を数字に合わせて96pxにする。
-- パスのような長い値はsurface-raised・1px枠・6px角丸の面に全文を出し、折り返す。省略しない。
-- 進み具合は高さ8px・6px角丸の帯で、地をborder、済んだ分をaccentで塗る。量と経過は帯の上の補足に文字でも書く。
-- プログラムが書き出した行は、surface-raised・1px枠・6px角丸の面にmutedのbody-smで古い順に並べる。
-  約8行（高さ184px）を超える分は面の中で縦にスクロールし、最下部にいる間は新しい行に追従し、窓の幅が変わって
-  行が折り返し直しても最下部に留まる。上へ戻して読んでいる間は、新しい行が来ても見ている行を動かさない。
-  面の上のホイールは、面が動ける間は面だけを動かし、端に着いてから本文を動かす。
-  端末の制御文字は除く。行が無いあいだは面を置かない。
-- 失敗はdangerのbody-smで、原因と対象のパスを書く。操作に結び付く失敗はそのグループの操作の下に、
-  設定ファイルの失敗は本文の先頭に出す。一覧の項目の失敗は対象と原因を短く書いて、
-  アドレスや値などの詳細はログに書き、ログを開くボタンを失敗の文のすぐ下に置く。
-- 自動でやり直す処理は待つ間も状態の補足に、次に試すまでの秒と何回目かを書く。止める操作は待つ間も使える。
-- フォルダの選択などはOSの標準のダイアログを使い、窓の中に作らない。
-- 取り消せない操作のボタンを押すと、そのグループの操作の下に確認の面（surface-raised・1px枠・6px角丸・12pxの余白）を開く。
-  消える物と残る物を名前とパスで並べ、実行とやめるの2つのボタンを置く。
-
-### 設定
-
-設定は帯の操作から開き、本文の場所に置き換えて出す。重ねる面にはせず、帯は残したまま、同じ操作で本文へ戻る。
-開いている間、その操作は選んだ選択肢と同じくaccent-subtleの面とaccentの枠で示し、名前は変えない。
-窓の使い方を変えるもの（インストール先・テーマ・サーバーの起動の仕方）を設定へ集め、本文には動かす操作だけを置く。
-選んだ途端に効くもの（フォルダ・テーマ）はその場で保存する。検査が要るものは同じグループの保存ボタンでまとめて保存し、
-元に戻すボタンを並べる。検査に通らない欄はその欄のすぐ下にdangerのbody-smで理由を書き、その欄を書き換えたら消す。
-設定の各項目は名前（mediumのbody）と部品を1行に置き、狭い窓では部品を次の行へ折り返す。
-オンとオフの切り替えは幅36px・高さ20pxの丸い溝と丸いつまみで描き、オンはaccentで塗ってつまみを右へ、
-オフはmutedの縁でつまみを左へ置き、隣に状態名を書く。
-保存した値と、動いているプログラムが使っている値が違う間は、設定とそのプログラムのグループに、
-mutedの1文と再起動のボタンを出す。
+- **ボタン 4 階層**:
+  - **Primary**: `accent` 塗り＋`on-accent` 文字。画面ごとに最大 1 つ（進行中・一覧各行には置かない）。
+  - **Secondary**: `surface-raised` 面＋1px `border` 枠＋`on-surface` 文字。
+  - **Quiet**: 透明背景・枠なし・`muted` 文字（hover で `hover-1`＋`on-surface`）。ログ開閉や低頻度入口に使う。
+  - **Destructive**: `danger-subtle` 面＋1px `danger` 枠＋`danger` 文字。削除・上書き・アンインストールの確認実行ボタンに使う。
+  - 無効状態は不透明度のみに頼らず、`surface` 面・低コントラスト文字・非対話を併用する。
+- **タブ**: 太字切替で幅ズレを起こさず、`medium` 固定＋選択時 `accent` 文字と下辺 2px 線で示す。
+- **カードと区切り線**: `surface-raised`＋1px `border`＋6px 角丸＋16px 余白。一覧カード内の項目間は 1px `border` 区切り線で分ける。
+- **状態ドット**: 直径 10px の丸で色（`ok` / `accent` / `danger` / `muted`）と塗り/輪の組で識別し、必ず状態名・`aria_label` を併記する。
+- **入力欄・パス表示**: 入力欄には必ず可視ラベルを付け、フォーカス中は `accent` 枠にする。秘密の値は伏せ字にする。パスは省略せず折り返す。
+- **進捗とログ**: 進捗は高さ 8px のバー＋文字補足。ログ枠は開閉式（最大高さ 184px、`surface` 面）とし、最下部追従とホイール境界制御を保つ。
 
 ## Verification
 
-表示の規則は二層の試験で確かめる。
+表示と操作は二層で検証する。
 
-- GPUIの試験用の窓（`src/ui/tests.rs`）で、表示・操作・保存と、最小の窓で操作部品が余白の内に収まることを確かめる。
-- 実際の文字組みとレンダラーによる描画は `cargo run --example screenshot -- DIR` の画像で、
-  明暗・最小の窓・本文全体を見る。試験基盤の文字組みは実際の折り返しを再現しないため、
-  長い文がはみ出す崩れはこの画像で見る。
+- **第 1 層**: `src/ui/tests.rs` でタブ遷移・操作・保存・キーボード到達・最小幅（360×300）での余白収まりを検証する。
+- **第 2 層**: `cargo run --example screenshot -- DIR` で実レンダラー描画画像を生成し、明暗（Sumi / Kinari）・通常幅・最小幅・全タブ・代表状態を目視確認する。

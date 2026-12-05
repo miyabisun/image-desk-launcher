@@ -333,15 +333,26 @@ fn pick(vcx: &mut VisualTestContext, folder: Option<&Path>) {
     vcx.run_until_parked();
 }
 
-/// Opens the settings in place of the page, or closes them.
+/// Switches to the Settings tab (when `open` is true) or back to the Home tab.
 fn settings_view(vcx: &mut VisualTestContext, open: bool) {
-    if bounds(vcx, "group-start").is_some() != open {
-        click(vcx, "button-settings");
+    if open {
+        click(vcx, "tab-settings");
+    } else {
+        click(vcx, "tab-home");
     }
     assert_eq!(
         bounds(vcx, "group-start").is_some(),
         open,
         "the settings are open: {open}"
+    );
+}
+
+/// Switches to the Models tab.
+fn models_view(vcx: &mut VisualTestContext) {
+    click(vcx, "tab-models");
+    assert!(
+        bounds(vcx, "group-models").is_some(),
+        "the models tab is open"
     );
 }
 
@@ -465,17 +476,21 @@ fn the_keyboard_reaches_the_install_and_the_folder_picker(cx: &mut TestAppContex
     let places = places(dir.path());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    // the buttons that cannot be used now (まとめて起動, 更新) are passed over: the settings first
-    keys(vcx, "tab enter");
+    // Header tabs come first: tab-home, tab-models, tab-settings.
+    keys(vcx, "tab tab tab enter");
     assert!(
         bounds(vcx, "group-start").is_some(),
-        "Tab then Enter opens the settings"
+        "Tab to settings tab then Enter opens the settings"
     );
-    // back from there over the three themes, past 既定に戻す, which cannot be used now
-    keys(vcx, "shift-tab shift-tab shift-tab shift-tab enter");
+    // From tab-settings: 2 Shift+Tabs pass tab-models and tab-home, wrapping to the end of
+    // settings (choice-ダーク, choice-ライト, choice-自動; reset is disabled), then change-folder.
+    keys(
+        vcx,
+        "shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab enter",
+    );
     assert!(
         vcx.did_prompt_for_paths(),
-        "four Shift+Tab then Enter opens it"
+        "Shift+Tab to change-folder then Enter opens it"
     );
     pick(vcx, None);
     assert!(fake.installs.borrow().is_empty());
@@ -483,11 +498,12 @@ fn the_keyboard_reaches_the_install_and_the_folder_picker(cx: &mut TestAppContex
     let mut again = TestAppContext::single();
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(&mut again, &places, Rc::clone(&fake));
-    keys(vcx, "tab tab enter");
+    // Past the 3 header tabs, the first action button is the hero primary button (ComfyUI を導入).
+    keys(vcx, "tab tab tab tab enter");
     assert_eq!(
         fake.installs.borrow().len(),
         1,
-        "Tab past the settings, then Enter installs"
+        "Tab past header tabs to hero primary, then Enter installs"
     );
 }
 
@@ -566,9 +582,7 @@ fn a_long_folder_wraps_inside_the_narrowest_window(cx: &mut TestAppContext) {
         ("button-reset-folder", true),
         ("choice-ダーク", true),
         ("button-install", false),
-        ("button-start", false),
-        ("button-stop", false),
-        ("button-open-log", false),
+        ("button-serve", false),
     ] {
         settings_view(vcx, settings);
         let at = bounds(vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
@@ -614,8 +628,10 @@ fn comfyui_not_installed_can_be_installed_alone(cx: &mut TestAppContext) {
     assert!(shows(vcx, "未導入") && shows(vcx, "導入"));
     assert!(bounds(vcx, "progress-comfyui").is_none());
     assert!(bounds(vcx, "log-comfyui").is_none(), "no empty log");
-    click(vcx, "button-start");
-    click(vcx, "button-stop");
+    assert!(
+        bounds(vcx, "button-start").is_none() && bounds(vcx, "button-stop").is_none(),
+        "unavailable actions are not shown"
+    );
     assert!(fake.starts.borrow().is_empty(), "nothing to start");
     assert_eq!(fake.stops(), 0);
 
@@ -669,8 +685,10 @@ fn an_install_shows_its_stage_progress_and_lines_and_ends_stopped(cx: &mut TestA
     assert!(shows(vcx, "Resolved 30 packages in 1.2s"));
 
     // nothing else is begun meanwhile, nor is the folder changed
-    click(vcx, "button-install");
-    click(vcx, "button-start");
+    assert!(
+        bounds(vcx, "button-install").is_none() && bounds(vcx, "button-start").is_none(),
+        "only stop is offered while installing"
+    );
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
     settings_view(vcx, false);
@@ -721,7 +739,10 @@ fn an_install_can_be_stopped_and_goes_on_later(cx: &mut TestAppContext) {
     click(vcx, "button-stop");
     assert_eq!(fake.stops(), 1);
     assert!(shows(vcx, "停止しています"));
-    click(vcx, "button-stop");
+    assert!(
+        bounds(vcx, "button-stop").is_none(),
+        "stop is hidden while stopping"
+    );
     assert_eq!(fake.stops(), 1, "once");
     installed(&places.default_folder, 2);
     tell(&fake, vcx, Event::InstallEnded(Outcome::Stopped));
@@ -737,8 +758,7 @@ fn comfyui_installed_is_started_answers_and_is_stopped(cx: &mut TestAppContext) 
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert!(shows(vcx, "停止中"));
-    click(vcx, "button-install");
-    assert!(fake.installs.borrow().is_empty(), "installed already");
+    assert!(bounds(vcx, "button-install").is_none(), "installed already");
 
     click(vcx, "button-start");
     {
@@ -754,6 +774,7 @@ fn comfyui_installed_is_started_answers_and_is_stopped(cx: &mut TestAppContext) 
     tell(&fake, vcx, Event::Log("Starting server".to_owned()));
     tell(&fake, vcx, Event::Answered);
     assert!(shows(vcx, "稼働中") && shows(vcx, "http://127.0.0.1:8188 で応答しています"));
+    click(vcx, "button-toggle-comfy-log");
     assert!(shows(vcx, "Starting server"));
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
@@ -881,9 +902,8 @@ fn comfyui_installed_with_other_pins_is_brought_up_to_date(cx: &mut TestAppConte
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert!(shows(vcx, "要更新") && shows(vcx, "更新"));
-    click(vcx, "button-start");
     assert!(
-        fake.starts.borrow().is_empty(),
+        bounds(vcx, "button-start").is_none(),
         "not before it is brought up to date"
     );
     click(vcx, "button-install");
@@ -936,8 +956,10 @@ fn an_uninstall_tells_what_goes_and_what_stays_before_it_removes(cx: &mut TestAp
     );
     assert!(shows(vcx, "削除中"));
     assert!(bounds(vcx, "confirm-uninstall").is_none());
-    click(vcx, "button-start");
-    assert!(fake.starts.borrow().is_empty(), "nothing starts meanwhile");
+    assert!(
+        bounds(vcx, "button-start").is_none(),
+        "nothing starts meanwhile"
+    );
     std::fs::remove_dir_all(layout.marks()).unwrap();
     tell(&fake, vcx, Event::Removed(Ok(())));
     assert!(shows(vcx, "未導入"));
@@ -956,8 +978,10 @@ fn the_program_is_not_removed_while_comfyui_runs(cx: &mut TestAppContext) {
         bounds(vcx, "confirm-uninstall").is_none(),
         "the question is gone"
     );
-    click(vcx, "button-uninstall");
-    assert!(bounds(vcx, "confirm-uninstall").is_none());
+    assert!(
+        bounds(vcx, "button-uninstall").is_none(),
+        "uninstall is hidden while running"
+    );
     assert!(fake.uninstalls.borrow().is_empty());
 }
 
@@ -971,6 +995,7 @@ fn the_log_written_last_opens_after_the_window_opens_again(cx: &mut TestAppConte
     std::fs::write(logs.join("comfyui.log"), "== ended: 終了コード 1\n").unwrap();
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    click(vcx, "button-toggle-comfy-log");
     click(vcx, "button-open-log");
     assert_eq!(*fake.opened.borrow(), [logs.join("comfyui.log")]);
 }
@@ -1015,7 +1040,7 @@ fn every_part_of_the_window_is_reached_by_scrolling(cx: &mut TestAppContext) {
         Some(top_bar),
         "the top stays where it was"
     );
-    assert!(bounds(vcx, "button-open-desk").is_some_and(|at| at.bottom() <= top_bar.bottom()));
+    assert!(bounds(vcx, "tab-home").is_some_and(|at| at.bottom() <= top_bar.bottom()));
     let thumb = bounds(vcx, "page-thumb").expect("drawn");
     assert!(
         thumb.bottom() >= height - px(1.),
@@ -1295,26 +1320,16 @@ fn the_models_of_the_catalog_are_offered_by_family_with_their_sizes(cx: &mut Tes
     seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    for heading in [
-        "モデル",
-        "カタログ",
-        "SDXL",
-        "Anima",
-        "Krea 2",
-        "MOSS-Image",
-    ] {
+    models_view(vcx);
+    for heading in ["モデル", "SDXL", "Anima", "Krea 2", "MOSS-Image"] {
         assert!(shows(vcx, heading), "{heading}");
     }
     for model in built_in().models {
         assert!(shows(vcx, &model.name), "{}", model.name);
         assert!(bounds(vcx, &format!("button-fetch-{}", model.id)).is_some());
     }
-    assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 5.67 GB"));
-    assert!(shows(vcx, "インストール先の空き 1099.51 GB"));
-    assert!(
-        shows(vcx, super::models::MODELS_NOTE),
-        "said while none is there"
-    );
+    assert!(said_of(vcx, "未導入・5.67 GB"));
+    assert!(shows(vcx, "空き容量 1099.51 GB"));
     // the families that draw come first, those that edit after, each said so
     let top = |vcx: &mut VisualTestContext, heading: &str| {
         bounds(vcx, &format!("text:{heading}"))
@@ -1350,6 +1365,7 @@ fn the_tools_of_the_catalog_are_offered_after_the_models_each_with_what_it_does(
     seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
     let heading = "道具（2 倍化・背景の切り抜き）";
     for name in [
         heading,
@@ -1361,10 +1377,7 @@ fn the_tools_of_the_catalog_are_offered_after_the_models_each_with_what_it_does(
     for tool in built_in().tools {
         assert!(bounds(vcx, &format!("button-fetch-{}", tool.id)).is_some());
     }
-    assert!(said_of(
-        vcx,
-        "未導入・合計 464.5 MB・取得に要る空き 464.5 MB"
-    ));
+    assert!(said_of(vcx, "未導入・464.5 MB"));
     let (last_family, tools) = (
         bounds(vcx, "text:Qwen-Image 2.1（加工）").unwrap(),
         bounds(vcx, &format!("text:{heading}")).unwrap(),
@@ -1382,6 +1395,7 @@ fn a_model_is_fetched_whole_with_comfyui_not_installed_and_tells_how_far_it_has_
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert!(shows(vcx, "未導入"), "ComfyUI is not installed");
+    models_view(vcx);
     click(vcx, &format!("button-fetch-{TURBO}"));
     {
         let fetches = fake.fetches.borrow();
@@ -1413,11 +1427,14 @@ fn a_model_is_fetched_whole_with_comfyui_not_installed_and_tells_how_far_it_has_
         "not once one is asked for"
     );
     // nothing else is done to it meanwhile, nor is the folder changed
-    click(vcx, &format!("button-fetch-{TURBO}"));
-    click(vcx, &format!("button-remove-{TURBO}"));
+    assert!(
+        bounds(vcx, &format!("button-fetch-{TURBO}")).is_none()
+            && bounds(vcx, &format!("button-remove-{TURBO}")).is_none(),
+        "only stop is offered while fetching"
+    );
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
-    settings_view(vcx, false);
+    models_view(vcx);
     assert_eq!(fake.fetches.borrow().len(), 1);
     assert!(bounds(vcx, "confirm-remove").is_none());
     assert!(!vcx.did_prompt_for_paths());
@@ -1425,10 +1442,10 @@ fn a_model_is_fetched_whole_with_comfyui_not_installed_and_tells_how_far_it_has_
     fetched_already(&models_of(&places), TURBO);
     tell_fetch(&fake, vcx, download::Event::Placed);
     tell_fetch(&fake, vcx, download::Event::Ended(Outcome::Done));
-    assert!(said_of(vcx, "導入済み・合計 5.67 GB"));
+    assert!(said_of(vcx, "導入済み・5.67 GB"));
     assert!(bounds(vcx, &format!("progress-model-{TURBO}")).is_none());
     // what the other Anima shares is there
-    assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 4.18 GB"));
+    assert!(said_of(vcx, "未導入・合計 5.67 GB（追加 4.18 GB）"));
     settings_view(vcx, true);
     click(vcx, "button-change-folder");
     assert!(vcx.did_prompt_for_paths(), "the folder can change again");
@@ -1441,6 +1458,7 @@ fn models_asked_for_meanwhile_wait_their_turn(cx: &mut TestAppContext) {
     seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
     click(vcx, &format!("button-fetch-{TURBO}"));
     click(vcx, &format!("button-fetch-{AESTHETIC}"));
     assert_eq!(fake.fetches.borrow().len(), 1, "one at a time");
@@ -1458,11 +1476,15 @@ fn a_fetch_stopped_goes_on_later_from_where_it_was(cx: &mut TestAppContext) {
     seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
     click(vcx, &format!("button-fetch-{TURBO}"));
     click(vcx, &format!("button-stop-{TURBO}"));
     assert_eq!(fake.stops(), 1);
     assert!(said_of(vcx, "停止しています・1/4 本体（0.00 / 4.18 GB）"));
-    click(vcx, &format!("button-stop-{TURBO}"));
+    assert!(
+        bounds(vcx, &format!("button-stop-{TURBO}")).is_none(),
+        "stop is hidden while stopping"
+    );
     assert_eq!(fake.stops(), 1, "once");
     // what came is in the part of the model file
     let part = crate::fetch::part(&shelf::place(
@@ -1472,12 +1494,16 @@ fn a_fetch_stopped_goes_on_later_from_where_it_was(cx: &mut TestAppContext) {
     std::fs::create_dir_all(part.parent().unwrap()).unwrap();
     std::fs::write(&part, vec![0; 1_000_000]).unwrap();
     tell_fetch(&fake, vcx, download::Event::Ended(Outcome::Stopped));
-    let partly = "未導入・途中まで取得しています。合計 5.67 GB・取得に要る空き 5.67 GB";
+    let partly = "未導入・途中まで取得済み・残り 5.67 GB / 合計 5.67 GB";
     assert!(
         said_of(vcx, partly),
         "a megabyte less is no hundredth of a gigabyte"
     );
     assert!(shows(vcx, "続きから取得"));
+    assert!(
+        bounds(vcx, &format!("button-remove-{TURBO}")).is_some(),
+        "partial download can also be removed"
+    );
     assert!(
         bounds(vcx, &format!("trouble-model-{TURBO}")).is_none(),
         "no failure"
@@ -1486,6 +1512,7 @@ fn a_fetch_stopped_goes_on_later_from_where_it_was(cx: &mut TestAppContext) {
     // as the window opens again
     let mut next = TestAppContext::single();
     let (_, again) = open(&mut next, &places);
+    models_view(again);
     assert!(said_of(again, partly));
     assert!(shows(again, "続きから取得"));
 }
@@ -1497,6 +1524,7 @@ fn a_fetch_that_failed_says_why_until_it_is_asked_again(cx: &mut TestAppContext)
     seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
     click(vcx, &format!("button-fetch-{TURBO}"));
     let why = "本体: 配布元が認証を求めています（HTTP 401）";
     tell_fetch(
@@ -1516,7 +1544,7 @@ fn a_fetch_that_failed_says_why_until_it_is_asked_again(cx: &mut TestAppContext)
         [fake.fetches.borrow()[0].log.clone()]
     );
     // nothing of it came: it is not asked for any more, and is fetched anew
-    assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 5.67 GB"));
+    assert!(said_of(vcx, "未導入・5.67 GB"));
     assert_eq!(
         crate::models::shelf::Shelf::look(&models_of(&places), &built_in()).asked,
         std::collections::BTreeSet::new()
@@ -1533,6 +1561,7 @@ fn a_fetch_cut_off_says_when_it_goes_on_and_a_stop_stops_the_wait(cx: &mut TestA
     seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
     click(vcx, &format!("button-fetch-{TURBO}"));
     tell_fetch(&fake, vcx, download::Event::File(0));
     tell_fetch(
@@ -1576,7 +1605,8 @@ fn a_model_with_no_room_for_it_is_not_fetched_and_says_so(cx: &mut TestAppContex
         ..Fake::default()
     });
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    assert!(shows(vcx, "インストール先の空き 5.00 GB"));
+    models_view(vcx);
+    assert!(shows(vcx, "空き容量 5.00 GB"));
     click(vcx, &format!("button-fetch-{TURBO}"));
     assert!(fake.fetches.borrow().is_empty(), "not begun");
     assert!(shows(
@@ -1586,10 +1616,7 @@ fn a_model_with_no_room_for_it_is_not_fetched_and_says_so(cx: &mut TestAppContex
             models_of(&places).display()
         )
     ));
-    assert!(
-        said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 5.67 GB"),
-        "nothing changed"
-    );
+    assert!(said_of(vcx, "未導入・5.67 GB"), "nothing changed");
 
     // the room a model takes counts what those before it still take, what they share once
     let fake = Rc::new(Fake {
@@ -1598,6 +1625,7 @@ fn a_model_with_no_room_for_it_is_not_fetched_and_says_so(cx: &mut TestAppContex
     });
     let mut next = TestAppContext::single();
     let (_, vcx) = open_with(&mut next, &places, Rc::clone(&fake));
+    models_view(vcx);
     click(vcx, &format!("button-fetch-{TURBO}"));
     click(vcx, &format!("button-fetch-{AESTHETIC}"));
     assert_eq!(fake.fetches.borrow().len(), 1);
@@ -1624,7 +1652,8 @@ fn removing_a_model_tells_what_goes_and_keeps_what_another_needs(cx: &mut TestAp
     fetched_already(&models, AESTHETIC);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    assert!(said_of(vcx, "導入済み・合計 5.67 GB"));
+    models_view(vcx);
+    assert!(said_of(vcx, "導入済み・5.67 GB"));
     click(vcx, &format!("button-remove-{TURBO}"));
     assert!(bounds(vcx, "confirm-remove").is_some());
     assert!(shows(vcx, "Anima Turbo v1.2 を削除しますか？"));
@@ -1658,7 +1687,7 @@ fn removing_a_model_tells_what_goes_and_keeps_what_another_needs(cx: &mut TestAp
     assert!(bounds(vcx, "confirm-remove").is_none());
     assert!(!shelf::place(&models, "diffusion_models/anima-turbo-v1.2.safetensors").exists());
     assert!(shelf::place(&models, "text_encoders/qwen_3_06b_base.safetensors").exists());
-    assert!(said_of(vcx, "未導入・合計 5.67 GB・取得に要る空き 4.18 GB"));
+    assert!(said_of(vcx, "未導入・合計 5.67 GB（追加 4.18 GB）"));
     assert!(bounds(vcx, &format!("trouble-model-{TURBO}")).is_none());
 }
 
@@ -1700,6 +1729,7 @@ fn default_catalog_is_fetched_with_empty_field_and_editable_locally(cx: &mut Tes
     let catalog_path = crate::models::catalogs::local_path(places.settings.parent().unwrap());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
 
     // Initially absent: shows default URL note, no models, server config has no catalogs.
     assert!(shows(
@@ -1727,7 +1757,8 @@ fn default_catalog_is_fetched_with_empty_field_and_editable_locally(cx: &mut Tes
         extra("from-hf")
     );
     assert!(shows(vcx, "Sample from-hf"));
-    assert!(shows(vcx, "取得済み（モデル 1 件）"));
+    assert!(shows(vcx, "カタログ取得済み（モデル 1 件）"));
+    click(vcx, "button-toggle-catalog-url");
     assert!(shows(vcx, &catalog_path.display().to_string()));
     assert_eq!(
         server_settings(&places).catalogs,
@@ -1759,7 +1790,9 @@ fn refetching_asks_overwrite_confirmation_and_errors_preserve_existing_yaml(
     std::fs::write(&catalog_path, extra("local-original")).unwrap();
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
     assert!(shows(vcx, "Sample local-original"));
+    click(vcx, "button-toggle-catalog-url");
 
     // Invalid URL is refused before confirmation, and typing clears the error.
     type_catalog(vcx, "http://example.com/not-https.yaml");
@@ -1844,6 +1877,7 @@ fn a_fetch_ends_with_the_launcher(cx: &mut TestAppContext) {
     seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
     click(vcx, &format!("button-fetch-{TURBO}"));
     cx.update(gpui::App::shutdown);
     assert_eq!(fake.kills.load(Ordering::Relaxed), 1);
@@ -1856,12 +1890,14 @@ fn the_models_lie_inside_the_narrowest_window(cx: &mut TestAppContext) {
     seed_catalog(&places);
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
     click(vcx, &format!("button-fetch-{TURBO}"));
     tell_fetch(&fake, vcx, download::Event::Fetched(2_000_000_000));
+    click(vcx, "button-toggle-catalog-url");
     vcx.simulate_resize(size(px(360.), px(TALL)));
     for selector in [
         format!("model-{TURBO}"),
-        format!("button-remove-{TURBO}"),
+        format!("button-stop-{TURBO}"),
         format!("progress-model-{TURBO}"),
         "catalog-field".to_owned(),
         "button-fetch-catalog".to_owned(),
@@ -1897,6 +1933,7 @@ fn the_server_is_told_the_comfyui_and_the_local_catalog(cx: &mut TestAppContext)
         "the ComfyUI on its own port, no catalogs, the models of the install folder"
     );
 
+    models_view(vcx);
     click(vcx, "button-fetch-catalog");
     let (_, reply) = fake.reads.borrow_mut().remove(0);
     reply(Ok(extra("from-hf")));
@@ -1987,6 +2024,7 @@ fn a_server_settings_file_it_cannot_read_is_left_alone_and_told_with_its_path(
     assert_eq!(settings.comfyui, "http://127.0.0.1:8188");
     assert!(!settings.manage_models, "kept");
     // or of the catalog
+    models_view(vcx);
     click(vcx, "button-fetch-catalog");
     let (_, reply) = fake.reads.borrow_mut().remove(0);
     reply(Ok(extra("extra-file")));
@@ -2007,6 +2045,7 @@ fn a_catalog_that_could_not_be_saved_is_not_told_to_the_server(cx: &mut TestAppC
     std::fs::create_dir_all(&blocked).unwrap();
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
     click(vcx, "button-fetch-catalog");
     click(vcx, "button-catalog-overwrite-go");
     let (_, reply) = fake.reads.borrow_mut().remove(0);
@@ -2061,11 +2100,13 @@ fn the_top_shows_both_lamps_and_what_stands_in_the_way(cx: &mut TestAppContext) 
     let places = places(dir.path());
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    assert!(shows(vcx, "ComfyUI 停止中") && shows(vcx, "サーバー 停止中"));
-    assert!(shows(vcx, "下で ComfyUI を導入し、モデルを 1 つ取得します"));
-    for button in ["button-start-all", "button-open-desk"] {
-        click(vcx, button);
-    }
+    assert!(bounds(vcx, "lamp-comfyui").is_some() && bounds(vcx, "lamp-server").is_some());
+    assert!(shows(vcx, "停止中"));
+    assert!(shows(vcx, "ComfyUI が未導入です"));
+    assert!(
+        bounds(vcx, "button-start-all").is_none() && bounds(vcx, "button-open-desk").is_none(),
+        "only the next primary action is shown in the hero card"
+    );
     assert!(fake.starts.borrow().is_empty() && fake.serves.borrow().is_empty());
     assert!(fake.browsed.borrow().is_empty(), "nothing answers yet");
     assert!(
@@ -2075,9 +2116,9 @@ fn the_top_shows_both_lamps_and_what_stands_in_the_way(cx: &mut TestAppContext) 
         fake.probes.borrow()
     );
 
-    // a ComfyUI and a server started by another hand are lit all the same
+    // a ComfyUI and a server started by another hand are reflected in the header summary
     answering(&fake, vcx, &[COMFYUI_ASKED, SERVER_ASKED]);
-    assert!(shows(vcx, "ComfyUI 稼働中") && shows(vcx, "サーバー 稼働中"));
+    assert!(shows(vcx, "稼働中"));
 }
 
 #[gpui::test]
@@ -2090,7 +2131,7 @@ fn one_click_starts_comfyui_and_the_server_and_the_desk_opens_once_both_answer(
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert!(
-        shows(vcx, "モデルがまだありません。下で取得すると描けます"),
+        shows(vcx, "起動できます（モデル未取得）"),
         "it starts all the same"
     );
     click(vcx, "button-start-all");
@@ -2105,7 +2146,7 @@ fn one_click_starts_comfyui_and_the_server_and_the_desk_opens_once_both_answer(
         assert_eq!(serves[0].log, layout.logs().join("server.log"));
         assert_eq!(serves[0].url, "http://127.0.0.1:5020");
     }
-    assert!(shows(vcx, "ComfyUI 起動しています") && shows(vcx, "サーバー 起動しています"));
+    assert!(shows(vcx, "起動中"));
     assert!(server_says(
         vcx,
         "起動しています",
@@ -2114,24 +2155,22 @@ fn one_click_starts_comfyui_and_the_server_and_the_desk_opens_once_both_answer(
 
     tell(&fake, vcx, Event::Answered);
     tell_server(&fake, vcx, child::Event::Answered);
-    assert!(
-        shows(vcx, "ComfyUI 稼働中") && shows(vcx, "サーバー 稼働中"),
-        "lit as they answer"
-    );
+    assert!(shows(vcx, "稼働中"), "lit as they answer");
     answering(&fake, vcx, &[COMFYUI_ASKED]);
-    assert!(shows(vcx, "ComfyUI 稼働中") && shows(vcx, "サーバー 応答なし"));
-    click(vcx, "button-open-desk");
-    assert!(fake.browsed.borrow().is_empty(), "not until both answer");
-    answering(&fake, vcx, &[SERVER_ASKED]);
-    assert!(shows(vcx, "ComfyUI 応答なし") && shows(vcx, "サーバー 稼働中"));
-    click(vcx, "button-open-desk");
+    assert!(shows(vcx, "要確認"));
     assert!(
-        fake.browsed.borrow().is_empty(),
+        bounds(vcx, "button-open-desk").is_none(),
+        "not until both answer"
+    );
+    answering(&fake, vcx, &[SERVER_ASKED]);
+    assert!(shows(vcx, "要確認"));
+    assert!(
+        bounds(vcx, "button-open-desk").is_none(),
         "nor while ComfyUI does not"
     );
 
     answering(&fake, vcx, &[COMFYUI_ASKED, SERVER_ASKED]);
-    assert!(shows(vcx, "サーバー 稼働中"));
+    assert!(shows(vcx, "稼働中"));
     assert!(server_says(
         vcx,
         "稼働中",
@@ -2139,10 +2178,8 @@ fn one_click_starts_comfyui_and_the_server_and_the_desk_opens_once_both_answer(
     ));
     click(vcx, "button-open-desk");
     assert_eq!(*fake.browsed.borrow(), ["http://127.0.0.1:5020"]);
-    click(vcx, "button-start-all");
-    assert_eq!(
-        (fake.starts.borrow().len(), fake.serves.borrow().len()),
-        (1, 1),
+    assert!(
+        bounds(vcx, "button-start-all").is_none(),
         "both are started already"
     );
 }
@@ -2169,7 +2206,7 @@ fn the_server_is_started_and_stopped_alone_and_writes_its_log(cx: &mut TestAppCo
     let fake = Rc::new(Fake::default());
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
     assert!(server_says(vcx, "停止中", None));
-    click(vcx, "button-stop-serving");
+    assert!(bounds(vcx, "button-stop-serving").is_none());
     click(vcx, "button-serve");
     assert_eq!(fake.serves.borrow().len(), 1, "without ComfyUI");
     assert!(server_says(
@@ -2186,6 +2223,7 @@ fn the_server_is_started_and_stopped_alone_and_writes_its_log(cx: &mut TestAppCo
         vcx,
         child::Event::Log("listening on 127.0.0.1:5020".to_owned()),
     );
+    click(vcx, "button-toggle-server-log");
     assert!(shows(vcx, "listening on 127.0.0.1:5020"));
     tell_server(&fake, vcx, child::Event::Answered);
     assert!(server_says(
@@ -2203,7 +2241,7 @@ fn the_server_is_started_and_stopped_alone_and_writes_its_log(cx: &mut TestAppCo
     assert!(server_says(vcx, "停止しています", None));
     tell_server(&fake, vcx, exit("シグナル 15 で終了", None));
     assert!(server_says(vcx, "停止中", None));
-    assert!(shows(vcx, "サーバー 停止中"));
+    assert!(shows(vcx, "停止中"));
 }
 
 #[gpui::test]
@@ -2229,7 +2267,7 @@ fn a_server_that_ends_on_its_own_says_why_and_a_port_taken_is_named(cx: &mut Tes
             "ポート 5020 は別のプログラムが使っています（終了コード 1）。［設定］で別のポートにできます"
         )
     ));
-    assert!(shows(vcx, "サーバー 異常終了"));
+    assert!(shows(vcx, "要確認"));
 
     click(vcx, "button-serve");
     assert_eq!(fake.serves.borrow().len(), 2);
@@ -2260,7 +2298,7 @@ fn a_server_that_cannot_be_started_says_why(cx: &mut TestAppContext) {
         vcx,
         "起動できませんでした: サーバーの実行ファイルがありません: /opt/desk/image-desk"
     ));
-    assert!(shows(vcx, "サーバー 停止中"));
+    assert!(shows(vcx, "停止中"));
 }
 
 #[gpui::test]
@@ -2330,32 +2368,24 @@ fn the_top_lies_inside_the_narrowest_window(cx: &mut TestAppContext) {
     vcx.simulate_resize(size(px(360.), px(300.)));
     let top = bounds(vcx, "top-bar").expect("drawn");
     assert!(
-        top.top() == px(0.) && top.bottom() <= px(210.),
-        "the page keeps room under it: {top:?}"
+        top.top() == px(0.) && top.bottom() <= px(46.),
+        "the fixed header stays on one 44px row: {top:?}"
     );
-    // what it says of the update when GitHub refuses both lookups, its count of requests spent,
-    // wraps inside it in two lines, as the real text system lays it out too
-    let busy = || Err(crate::update::fetch::refusal(429));
-    answer_installed(&fake, vcx, Installed::Version(server_version()));
-    answer_latest(&fake, vcx, Program::Launcher, busy());
-    answer_latest(&fake, vcx, Program::Server, busy());
-    let top = bounds(vcx, "top-bar").expect("drawn");
-    assert!(top.bottom() <= px(240.), "{top:?}");
+    assert!(
+        bounds(vcx, "header-summary").is_none(),
+        "narrow header hides summary text to keep a single row"
+    );
     for selector in [
+        "tab-home",
+        "tab-models",
+        "tab-settings",
         "lamp-comfyui",
         "lamp-server",
-        "button-start-all",
-        "button-open-desk",
-        "update-state",
-        "button-check-update",
-        "button-update",
-        "button-settings",
-        "top-hint",
     ] {
         let at = bounds(vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
         assert!(
             at.origin.x >= px(16.) && at.right() <= px(360. - 16.) && at.bottom() <= top.bottom(),
-            "{selector} lies inside the top: {at:?}"
+            "{selector} lies inside the header: {at:?}"
         );
     }
 }
@@ -2381,6 +2411,7 @@ fn a_log_follows_its_new_lines_unless_it_was_scrolled_up_to_read(cx: &mut TestAp
     for line in 0..40 {
         tell_server(&fake, vcx, child::Event::Log(format!("line {line}")));
     }
+    click(vcx, "button-toggle-server-log");
     let at_end = seen(vcx, 0..40);
     assert!(at_end.contains(&39) && !at_end.contains(&0), "{at_end:?}");
 
@@ -2458,6 +2489,7 @@ fn the_wheel_over_a_log_scrolls_it_and_the_page_only_once_it_is_at_its_end(
     for line in 0..40 {
         tell_server(&fake, vcx, child::Event::Log(format!("line {line}")));
     }
+    click(vcx, "button-toggle-server-log");
     let page = bounds(vcx, "group-server").unwrap();
     let at_end = seen(vcx, 0..40);
     wheel(vcx, "log-server", -3);
@@ -2487,6 +2519,7 @@ fn a_log_at_its_end_stays_there_as_the_window_narrows(cx: &mut TestAppContext) {
     for n in 0..30 {
         tell_server(&fake, vcx, child::Event::Log(line(n)));
     }
+    click(vcx, "button-toggle-server-log");
     let last = |vcx: &mut VisualTestContext| {
         let shown = bounds(vcx, "log-server").expect("drawn");
         bounds(vcx, &format!("text:{}", line(29)))
@@ -2603,6 +2636,8 @@ fn the_latest_releases_are_looked_up_as_the_window_opens_and_on_asking(cx: &mut 
         ]
     );
     assert_eq!(fake.versions_asked.borrow()[0].0, places.server_program);
+    // Version/update details live in Settings when no update action is required.
+    settings_view(vcx, true);
     assert!(shows(
         vcx,
         &format!("ランチャー v{}・最新の版を確かめています", own())
@@ -2621,8 +2656,14 @@ fn the_latest_releases_are_looked_up_as_the_window_opens_and_on_asking(cx: &mut 
         vcx,
         &format!("ランチャー v{}・サーバー v0.1.3・最新です", own())
     ));
-    click(vcx, "button-update");
-    assert!(fake.update_jobs.borrow().is_empty(), "nothing newer");
+    assert!(
+        bounds(vcx, "update-banner").is_none(),
+        "no banner when up to date"
+    );
+    assert!(
+        bounds(vcx, "button-settings-update").is_none(),
+        "nothing newer"
+    );
 
     click(vcx, "button-check-update");
     assert_eq!(
@@ -2755,7 +2796,10 @@ fn newer_releases_take_the_place_of_the_launcher_and_the_server_and_start_them_a
         vcx,
         "入れ替えのため ComfyUI とサーバーを止めています"
     ));
-    click(vcx, "button-start-all");
+    assert!(
+        bounds(vcx, "button-start-all").is_none(),
+        "nothing starts while swapping"
+    );
     assert!(fake.swaps.borrow().is_empty(), "not until both have ended");
     tell(&fake, vcx, Event::Exited("シグナル 15 で終了".to_owned()));
     assert!(fake.swaps.borrow().is_empty());
@@ -2822,17 +2866,16 @@ fn a_server_not_installed_is_installed_with_the_update_and_the_launcher_alone_on
         Program::Server,
         Ok(Latest::Release(next_server())),
     );
-    assert!(shows(
-        vcx,
-        &format!("ランチャー v{}・サーバー 未導入（最新は v0.2.0）", own())
-    ));
-    assert!(shows(vcx, "サーバーが未導入です。［更新］で導入します"));
-    click(vcx, "button-start-all");
+    assert!(shows(vcx, "サーバーが未導入です"));
     assert!(
-        fake.starts.borrow().is_empty() && fake.serves.borrow().is_empty(),
+        bounds(vcx, "update-banner").is_none(),
+        "no duplicate update banner on Home while hero owns server install"
+    );
+    assert!(
+        bounds(vcx, "button-start-all").is_none(),
         "nothing starts without the server"
     );
-    click(vcx, "button-update");
+    click(vcx, "button-hero-install-server");
     {
         let jobs = fake.update_jobs.borrow();
         let archives: Vec<_> = jobs[0]
@@ -2876,6 +2919,7 @@ fn repositories_with_no_release_yet_are_told_without_a_failure(cx: &mut TestAppC
     answer_installed(&fake, vcx, Installed::Absent);
     answer_latest(&fake, vcx, Program::Launcher, Ok(Latest::Unpublished));
     answer_latest(&fake, vcx, Program::Server, Ok(Latest::Unpublished));
+    settings_view(vcx, true);
     assert!(shows(
         vcx,
         &format!(
@@ -2884,8 +2928,10 @@ fn repositories_with_no_release_yet_are_told_without_a_failure(cx: &mut TestAppC
         )
     ));
     assert!(bounds(vcx, "update-line").is_none(), "no failure is told");
-    click(vcx, "button-update");
-    assert!(fake.update_jobs.borrow().is_empty(), "nothing to take");
+    assert!(
+        bounds(vcx, "button-settings-update").is_none(),
+        "nothing to take"
+    );
 }
 
 #[gpui::test]
@@ -3190,7 +3236,7 @@ fn what_runs_otherwise_than_the_settings_kept_is_told_and_restarted_as_they_say(
     assert!(bounds(vcx, "button-restart-comfyui").is_some());
     // until then, they are asked and opened where they run
     answering(&fake, vcx, &[COMFYUI_ASKED, SERVER_ASKED]);
-    assert!(shows(vcx, "ComfyUI 稼働中") && shows(vcx, "サーバー 稼働中"));
+    assert!(shows(vcx, "稼働中"));
     click(vcx, "button-open-desk");
     assert_eq!(*fake.browsed.borrow(), ["http://127.0.0.1:5020"]);
 
@@ -3222,7 +3268,7 @@ fn what_runs_otherwise_than_the_settings_kept_is_told_and_restarted_as_they_say(
         vcx,
         &[COMFYUI_ASKED, "http://127.0.0.1:5937/healthz"],
     );
-    assert!(shows(vcx, "サーバー 稼働中"), "asked on its new port");
+    assert!(shows(vcx, "稼働中"), "asked on its new port");
 
     click(vcx, "button-restart-comfyui");
     tell(&fake, vcx, Event::Exited("シグナル 15 で終了".to_owned()));
@@ -3305,14 +3351,8 @@ fn a_model_of_a_text_encoder_of_some_sixteen_gigabytes_is_fetched_and_told_as_an
         ..Fake::default()
     });
     let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
-    assert!(said_of(
-        vcx,
-        &format!(
-            "未導入・合計 {}・取得に要る空き {}",
-            amount(whole),
-            amount(whole)
-        )
-    ));
+    models_view(vcx);
+    assert!(said_of(vcx, &format!("未導入・{}", amount(whole))));
     click(vcx, &format!("button-fetch-{H3}"));
     assert!(fake.fetches.borrow().is_empty(), "not begun");
     assert!(shows(
@@ -3329,6 +3369,7 @@ fn a_model_of_a_text_encoder_of_some_sixteen_gigabytes_is_fetched_and_told_as_an
     let fake = Rc::new(Fake::default());
     let mut next = TestAppContext::single();
     let (_, vcx) = open_with(&mut next, &places, Rc::clone(&fake));
+    models_view(vcx);
     click(vcx, &format!("button-fetch-{H3}"));
     assert_eq!(fake.fetches.borrow().len(), 1);
     let encoder = h3
@@ -3448,4 +3489,32 @@ fn a_server_that_read_another_llm_than_kept_is_told_to_be_restarted(cx: &mut Tes
     type_into(vcx, "llm-url", "http://192.0.2.1:8000/v1");
     click(vcx, "button-save-settings");
     assert!(bounds(vcx, "button-restart-settings").is_none());
+}
+
+#[gpui::test]
+fn model_filter_shows_matching_items_and_resets_from_empty_state(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let places = places(dir.path());
+    seed_catalog(&places);
+    let fake = Rc::new(Fake::default());
+    let (_, vcx) = open_with(cx, &places, Rc::clone(&fake));
+    models_view(vcx);
+
+    // Nothing is installed yet: "導入済み" shows empty state with reset button.
+    click(vcx, "filter-installed");
+    assert!(bounds(vcx, "models-empty").is_some());
+    assert!(bounds(vcx, &format!("model-{TURBO}")).is_none());
+    click(vcx, "button-reset-filter");
+    assert!(bounds(vcx, "models-empty").is_none());
+    assert!(bounds(vcx, &format!("model-{TURBO}")).is_some());
+
+    // After installing one model, "導入済み" shows only that model and "未導入" excludes it.
+    fetched_already(&models_of(&places), TURBO);
+    click(vcx, "button-reload-catalog");
+    click(vcx, "filter-installed");
+    assert!(bounds(vcx, &format!("model-{TURBO}")).is_some());
+    assert!(bounds(vcx, &format!("model-{AESTHETIC}")).is_none());
+    click(vcx, "filter-not-installed");
+    assert!(bounds(vcx, &format!("model-{TURBO}")).is_none());
+    assert!(bounds(vcx, &format!("model-{AESTHETIC}")).is_some());
 }

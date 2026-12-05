@@ -1,21 +1,23 @@
-//! The window's group of the models: the single local `catalog.yaml` fetched from the default
-//! Hugging Face URL (or a custom URL) and editable locally, followed by the models by family and
-//! the tools, each with how it stands in the models folder, its size and the room it takes,
-//! fetched, stopped and removed one by one, and the room left on the drive.
+//! The models tab: status filter + free drive space toolbar, single local `catalog.yaml`
+//! management card, and family/tool cards with 1px dividers and uniform 2-row items.
 
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
 use gpui::{
     Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, relative,
 };
 use image_desk_catalog::{Entry, Family, Operation};
 
 use super::{
     Launcher,
-    theme::{FS_BODY, FS_SM, RADIUS_SM, SP_1, SP_2, SP_3},
-    widgets::{button, field, group, note, progress, row, text, trouble},
+    theme::{FS_BODY, FS_SM, RADIUS_SM, SP_1, SP_2, SP_3, tabular},
+    view_model::{ModelFilter, matches_filter, model_size_meta},
+    widgets::{
+        button, card, destructive_button, divider, field, filter_chip, note, primary_button,
+        progress, quiet_button, row, section, text, trouble,
+    },
 };
 use crate::{
     fetch::Why,
@@ -23,14 +25,14 @@ use crate::{
     models::{
         catalogs::{self, DEFAULT_CATALOG_URL, LocalState},
         download::{Event, Job},
-        plan::{Removal, standing, to_come, total, wants},
+        plan::{Removal, Standing, standing, to_come, total, wants},
         queue::{Asked, amount, role_name},
         shelf::{self, Held, Shelf, place},
     },
     server::settings as server,
 };
 
-/// What the window says the models are, while none is there.
+/// What the window says the models are, while no catalog is loaded yet.
 pub const MODELS_NOTE: &str = "カタログを取得し、選んだモデルのファイル一式を配布元から取得してインストール先の models に置きます。ComfyUI が入っていなくても取得できます。";
 
 /// What a family is called.
@@ -241,6 +243,7 @@ impl Launcher {
                                     Ok(()) => {
                                         tracing::info!("catalog saved to {}", path.display());
                                         this.catalog_trouble = None;
+                                        this.open.catalog_url = false;
                                         this.load_local_catalog();
                                     }
                                     Err(why) => {
@@ -439,21 +442,46 @@ impl Launcher {
         cx.notify();
     }
 
-    pub(super) fn models_group(
+    /// The models tab view: filter/free toolbar, catalog card, and family/tool cards.
+    pub(super) fn models_page(
         &self,
         theme: &super::Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let any_there = self.catalog.entries().any(|model| {
-            standing(model, &self.shelf) != crate::models::plan::Standing::Absent
-                || self.queue.busy(model.id)
-        });
+        let has_catalog_entries = !self.catalog.models.is_empty() || !self.catalog.tools.is_empty();
         let free = match &self.free {
-            Ok(free) => format!("インストール先の空き {}", amount(*free)),
-            Err(why) => format!("インストール先の空きを調べられません: {why}"),
+            Ok(free) => format!("空き容量 {}", amount(*free)),
+            Err(why) => format!("空き容量不明: {why}"),
         };
-        let catalog_part = self.catalog_part(theme, window, cx);
+        let filters = row()
+            .id("model-filters")
+            .role(Role::RadioGroup)
+            .aria_label("モデルの絞り込み")
+            .children(ModelFilter::ALL.into_iter().map(|(filter, id, label)| {
+                filter_chip(theme, id, label, self.model_filter == filter).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.model_filter = filter;
+                        cx.notify();
+                    },
+                ))
+            }));
+        let toolbar = row()
+            .justify_between()
+            .when(has_catalog_entries, |r| r.child(filters))
+            .child(
+                div()
+                    .id("models-free")
+                    .debug_selector(|| "models-free".to_owned())
+                    .text_size(FS_SM)
+                    .font_features(tabular())
+                    .line_height(relative(1.5))
+                    .text_color(theme.muted)
+                    .child(text(free)),
+            );
+
+        let catalog_card = self.catalog_card(theme, window, cx);
+
         let families: Vec<_> = families_in_order()
             .filter_map(|family| {
                 let models: Vec<Entry<'_>> = self
@@ -462,47 +490,71 @@ impl Launcher {
                     .iter()
                     .filter(|model| model.family == family)
                     .map(Entry::from)
+                    .filter(|entry| {
+                        matches_filter(self.model_filter, standing(*entry, &self.shelf))
+                    })
                     .collect();
                 (!models.is_empty()).then(|| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(SP_3)
-                        .child(subheading(theme, &family_heading(family)))
-                        .children(
-                            models
-                                .into_iter()
-                                .map(|model| self.model_item(model, theme, cx)),
-                        )
+                    let heading = family_heading(family);
+                    let id = format!("family-{}", family_name(family).to_lowercase());
+                    let items = self.divided_items(models, theme, cx);
+                    section(theme, &id, &heading)
+                        .child(card(theme, &format!("card-{id}"), &heading).children(items))
                 })
             })
             .collect();
-        let tools_part = self.tools_part(theme, cx);
-        group(theme, "models", "モデル")
-            .when(!any_there, |group| group.child(note(theme, MODELS_NOTE)))
-            .child(
-                div()
-                    .id("models-free")
-                    .debug_selector(|| "models-free".to_owned())
-                    .text_size(FS_SM)
-                    .line_height(gpui::relative(1.5))
-                    .text_color(theme.muted)
-                    .child(text(free)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(SP_3 + SP_2)
-                    .child(catalog_part)
-                    .children(families)
-                    .children(tools_part),
-            )
+
+        let tools_section = self.tools_section(theme, cx);
+        let filtered_empty = has_catalog_entries
+            && families.is_empty()
+            && tools_section.is_none()
+            && self.model_filter != ModelFilter::All;
+
+        div()
+            .id("group-models")
+            .debug_selector(|| "group-models".to_owned())
+            .flex()
+            .flex_col()
+            .gap(SP_3 + SP_1)
+            .child(toolbar)
+            .child(catalog_card)
+            .children(families)
+            .children(tools_section)
+            .when(filtered_empty, |container| {
+                container.child(
+                    card(theme, "models-empty", "該当するモデルなし")
+                        .child(note(theme, "この条件に一致するモデルはありません。"))
+                        .child(row().child(
+                            button(theme, "reset-filter", "すべて表示", true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.model_filter = ModelFilter::All;
+                                    cx.notify();
+                                }),
+                            ),
+                        )),
+                )
+            })
     }
 
-    /// The catalog section: URL field (empty = default HF catalog) + fetch button, overwrite
-    /// confirmation when `catalog.yaml` already exists, and open/reload buttons once downloaded.
-    fn catalog_part(
+    /// Renders a list of model entries separated by 1px horizontal dividers inside a card.
+    fn divided_items(
+        &self,
+        entries: Vec<Entry<'_>>,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let mut out = Vec::with_capacity(entries.len().saturating_mul(2));
+        for (index, entry) in entries.into_iter().enumerate() {
+            if index > 0 {
+                out.push(divider(theme).into_any_element());
+            }
+            out.push(self.model_item(entry, theme, cx).into_any_element());
+        }
+        out
+    }
+
+    /// Single local `catalog.yaml` management card.
+    fn catalog_card(
         &self,
         theme: &super::Theme,
         window: &Window,
@@ -510,6 +562,13 @@ impl Launcher {
     ) -> impl IntoElement + use<> {
         let local_exists = self.catalog_state != LocalState::Absent;
         let can_fetch = !self.catalog_fetching;
+        let show_form = !local_exists
+            || matches!(self.catalog_state, LocalState::Failed(_))
+            || self.open.catalog_url
+            || self.confirming_catalog.is_some()
+            || self.catalog_trouble.is_some()
+            || self.catalog_fetching;
+
         let fetch_label = if self.catalog_fetching {
             "取得中…"
         } else if local_exists {
@@ -517,136 +576,172 @@ impl Launcher {
         } else {
             "カタログを取得"
         };
-        let input_row = row()
-            .child(
-                field(
-                    theme,
-                    "catalog",
-                    self.catalog_field.focus_handle(cx).is_focused(window),
+
+        let fetch_btn = if local_exists {
+            button(theme, "fetch-catalog", fetch_label, can_fetch)
+        } else {
+            primary_button(theme, "fetch-catalog", fetch_label, can_fetch)
+        }
+        .when(can_fetch, |b| {
+            b.on_click(cx.listener(|this, _, window, cx| this.fetch_typed_catalog(window, cx)))
+        });
+
+        let url_form = show_form.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(SP_2)
+                .child(
+                    div()
+                        .text_size(FS_SM)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.on_surface)
+                        .child(text("カタログ URL（空欄で既定のカタログを取得）")),
                 )
-                .flex_grow(1.)
-                .flex_basis(px(220.))
-                .child(self.catalog_field.clone()),
-            )
-            .child(
-                button(theme, "fetch-catalog", fetch_label, can_fetch).when(can_fetch, |b| {
-                    b.on_click(
-                        cx.listener(|this, _, window, cx| this.fetch_typed_catalog(window, cx)),
-                    )
-                }),
-            );
+                .child(
+                    row()
+                        .child(
+                            field(
+                                theme,
+                                "catalog",
+                                self.catalog_field.focus_handle(cx).is_focused(window),
+                            )
+                            .flex_grow(1.)
+                            .flex_basis(px(220.))
+                            .child(self.catalog_field.clone()),
+                        )
+                        .child(fetch_btn),
+                )
+        });
 
         let confirm = self
             .confirming_catalog
             .as_ref()
             .map(|url| self.confirm_catalog_overwrite(url, theme, cx));
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(SP_2)
-            .child(subheading(theme, "カタログ"))
-            .child(input_row)
+        let path_str = self.catalog_path().display().to_string();
+        let header = self.catalog_header(theme, &path_str, cx);
+
+        let footer_note = match &self.catalog_state {
+            LocalState::Absent => Some(
+                note(theme, format!("既定のカタログ: {DEFAULT_CATALOG_URL}")).into_any_element(),
+            ),
+            LocalState::Loaded if show_form => {
+                Some(path_box(theme, "catalog-path", &path_str).into_any_element())
+            }
+            _ => None,
+        };
+
+        card(theme, "catalog-card", "カタログ")
+            .child(header)
+            .children(url_form)
             .children(confirm)
             .children(self.catalog_fetch_trouble(theme, cx))
-            .child(self.catalog_status(theme, cx))
+            .children(footer_note)
     }
 
-    /// Status line and open/reload controls for the local `catalog.yaml`.
-    fn catalog_status(&self, theme: &super::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let path_str = self.catalog_path().display().to_string();
+    fn catalog_file_buttons(
+        &self,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> [gpui::Stateful<gpui::Div>; 2] {
+        let open = button(theme, "open-catalog", "YAML を開く", true).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.machine.open(&this.catalog_path(), cx);
+            },
+        ));
+        let reload = button(
+            theme,
+            "reload-catalog",
+            "再読み込み",
+            !self.catalog_fetching,
+        )
+        .when(!self.catalog_fetching, |b| {
+            b.on_click(cx.listener(|this, _, _, cx| this.reload_local_catalog(cx)))
+        });
+        [open, reload]
+    }
+
+    fn catalog_header(
+        &self,
+        theme: &super::Theme,
+        path_str: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         match &self.catalog_state {
             LocalState::Absent => div()
                 .flex()
                 .flex_col()
                 .gap(SP_1)
-                .child(note_line(
-                    theme,
-                    format!("既定のカタログ: {DEFAULT_CATALOG_URL}"),
-                ))
+                .child(
+                    div()
+                        .text_size(FS_BODY)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(text("モデルカタログ")),
+                )
+                .child(note(theme, MODELS_NOTE))
                 .into_any_element(),
             LocalState::Loaded => {
                 let summary = if self.catalog.tools.is_empty() {
-                    format!("取得済み（モデル {} 件）", self.catalog.models.len())
+                    format!(
+                        "カタログ取得済み（モデル {} 件）",
+                        self.catalog.models.len()
+                    )
                 } else {
                     format!(
-                        "取得済み（モデル {} 件・道具 {} 件）",
+                        "カタログ取得済み（モデル {} 件・道具 {} 件）",
                         self.catalog.models.len(),
                         self.catalog.tools.len()
                     )
                 };
+                let [open, reload] = self.catalog_file_buttons(theme, cx);
+                let toggle = quiet_button(
+                    theme,
+                    "toggle-catalog-url",
+                    if self.open.catalog_url {
+                        "閉じる"
+                    } else {
+                        "再取得…"
+                    },
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open.catalog_url = !this.open.catalog_url;
+                    cx.notify();
+                }));
+                row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(FS_SM)
+                            .font_features(tabular())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.on_surface)
+                            .child(text(summary)),
+                    )
+                    .child(row().child(open).child(reload).child(toggle))
+                    .into_any_element()
+            }
+            LocalState::Failed(why) => {
+                let [open, reload] = self.catalog_file_buttons(theme, cx);
+                let log_btn = quiet_button(theme, "catalog-local-log", "ログを開く", true)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.machine.open(&this.models_log(), cx);
+                    }));
                 div()
                     .flex()
                     .flex_col()
+                    .items_start()
                     .gap(SP_2)
-                    .child(note_line(theme, summary))
-                    .child(
-                        row()
-                            .child(path_box(theme, "catalog-path", &path_str))
-                            .child(button(theme, "open-catalog", "YAML を開く", true).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.machine.open(&this.catalog_path(), cx);
-                                }),
-                            ))
-                            .child(
-                                button(
-                                    theme,
-                                    "reload-catalog",
-                                    "再読み込み",
-                                    !self.catalog_fetching,
-                                )
-                                .when(
-                                    !self.catalog_fetching,
-                                    |b| {
-                                        b.on_click(cx.listener(|this, _, _, cx| {
-                                            this.reload_local_catalog(cx);
-                                        }))
-                                    },
-                                ),
-                            ),
-                    )
+                    .child(trouble(
+                        theme,
+                        "catalog-local",
+                        format!("{}（詳しくはログ）", why.short),
+                    ))
+                    .child(path_box(theme, "catalog-path", path_str))
+                    .child(row().child(open).child(reload).child(log_btn))
                     .into_any_element()
             }
-            LocalState::Failed(why) => div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(SP_2)
-                .child(trouble(
-                    theme,
-                    "catalog-local",
-                    format!("{}（詳しくはログ）", why.short),
-                ))
-                .child(path_box(theme, "catalog-path", &path_str))
-                .child(
-                    row()
-                        .child(button(theme, "open-catalog", "YAML を開く", true).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.machine.open(&this.catalog_path(), cx);
-                            }),
-                        ))
-                        .child(
-                            button(
-                                theme,
-                                "reload-catalog",
-                                "再読み込み",
-                                !self.catalog_fetching,
-                            )
-                            .when(!self.catalog_fetching, |b| {
-                                b.on_click(cx.listener(|this, _, _, cx| {
-                                    this.reload_local_catalog(cx);
-                                }))
-                            }),
-                        )
-                        .child(
-                            button(theme, "catalog-local-log", "ログを開く", true).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.machine.open(&this.models_log(), cx);
-                                }),
-                            ),
-                        ),
-                )
-                .into_any_element(),
         }
     }
 
@@ -672,7 +767,7 @@ impl Launcher {
                     format!("{}（詳しくはログ）", why.short),
                 ))
                 .child(
-                    button(theme, "catalog-log", "ログを開く", true).on_click(cx.listener(
+                    quiet_button(theme, "catalog-log", "ログを開く", true).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.machine.open(&this.models_log(), cx);
                         },
@@ -699,14 +794,13 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(SP_3)
-            .px(SP_3)
-            .py(SP_3)
+            .p(SP_3)
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.danger)
             .rounded(RADIUS_SM)
-            .bg(theme.surface_raised)
+            .bg(theme.surface)
             .text_size(FS_SM)
-            .line_height(gpui::relative(1.5))
+            .line_height(relative(1.5))
             .child(text(
                 "現在の catalog.yaml を上書きして再取得しますか？ 手動で編集した内容は失われます。",
             ))
@@ -718,11 +812,10 @@ impl Launcher {
             .child(
                 row()
                     .child(
-                        button(theme, "catalog-overwrite-go", "上書きして取得", true).on_click(
-                            cx.listener(move |this, _, _, cx| {
+                        destructive_button(theme, "catalog-overwrite-go", "上書きして取得", true)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start_fetch_catalog(url_owned.clone(), cx);
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         button(theme, "catalog-overwrite-cancel", "やめる", true).on_click(
@@ -735,26 +828,29 @@ impl Launcher {
             )
     }
 
-    /// The tools of the catalog under their heading, installed as the models are; none when the
-    /// catalog has none.
-    fn tools_part(&self, theme: &super::Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        (!self.catalog.tools.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(SP_3)
-                .child(subheading(theme, TOOLS_HEADING))
-                .children(
-                    self.catalog
-                        .tools
-                        .iter()
-                        .map(|tool| self.model_item(Entry::from(tool), theme, cx)),
-                )
+    /// The tools section under its heading, filtered by `self.model_filter`.
+    fn tools_section(
+        &self,
+        theme: &super::Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let tools: Vec<Entry<'_>> = self
+            .catalog
+            .tools
+            .iter()
+            .map(Entry::from)
+            .filter(|entry| matches_filter(self.model_filter, standing(*entry, &self.shelf)))
+            .collect();
+        (!tools.is_empty()).then(|| {
+            let items = self.divided_items(tools, theme, cx);
+            section(theme, "tools", TOOLS_HEADING)
+                .child(card(theme, "card-tools", TOOLS_HEADING).children(items))
         })
     }
 
-    /// A model or a tool: its name (and what a tool does) and buttons, how it stands, how far it
-    /// has come, why it failed, and the question before it is removed.
+    /// A uniform 2-row model or tool item inside a family card:
+    /// row 1: name + 1-2 relevant actions (no Primary, no disabled clutter);
+    /// row 2: state + deduplicated tabular size/progress metadata.
     fn model_item(
         &self,
         model: Entry<'_>,
@@ -766,45 +862,59 @@ impl Launcher {
             Some(kind) => format!("{}（{}）", model.name, does(kind.operation())),
             None => model.name.to_owned(),
         };
-        let standing = standing(model, &self.shelf);
-        let state = self.queue.state(&id, standing);
-        let detail = self.queue.detail(
-            &id,
-            standing,
-            total(&self.catalog, model),
-            to_come(&self.catalog, [model], &self.shelf),
-            Instant::now(),
-        );
+        let st = standing(model, &self.shelf);
+        let state = self.queue.state(&id, st);
+        let detail = if self.queue.busy(&id) {
+            self.queue.detail(
+                &id,
+                st,
+                total(&self.catalog, model),
+                to_come(&self.catalog, [model], &self.shelf),
+                Instant::now(),
+            )
+        } else {
+            model_size_meta(
+                st,
+                total(&self.catalog, model),
+                to_come(&self.catalog, [model], &self.shelf),
+            )
+        };
         let line = format!("{state}・{detail}");
+
         let (can_fetch, can_stop, can_remove) = (
-            self.queue.can_fetch(&id, standing),
+            self.queue.can_fetch(&id, st),
             self.queue.can_stop(&id),
-            self.queue.can_remove(&id, standing) && self.removing.is_none(),
+            self.queue.can_remove(&id, st) && self.removing.is_none(),
         );
-        let fetch = button(
-            theme,
-            &format!("fetch-{id}"),
-            self.queue.fetch_label(&id, standing),
-            can_fetch,
-        )
-        .when(can_fetch, |b| {
-            let id = id.clone();
-            b.on_click(cx.listener(move |this, _, _, cx| this.fetch_model(&id, cx)))
+
+        let fetch = can_fetch.then(|| {
+            let id_click = id.clone();
+            button(
+                theme,
+                &format!("fetch-{id}"),
+                self.queue.fetch_label(&id, st),
+                true,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.fetch_model(&id_click, cx)))
         });
-        let stop = button(theme, &format!("stop-{id}"), "中止", can_stop).when(can_stop, |b| {
-            let id = id.clone();
-            b.on_click(cx.listener(move |this, _, _, cx| this.stop_model(&id, cx)))
+        let stop = can_stop.then(|| {
+            let id_click = id.clone();
+            button(theme, &format!("stop-{id}"), "中止", true)
+                .on_click(cx.listener(move |this, _, _, cx| this.stop_model(&id_click, cx)))
         });
-        let remove =
-            button(theme, &format!("remove-{id}"), "削除", can_remove).when(can_remove, |b| {
-                let id = id.clone();
-                b.on_click(cx.listener(move |this, _, _, cx| this.ask_remove(&id, cx)))
-            });
+        let remove = (st != Standing::Absent && !self.queue.busy(&id)).then(|| {
+            let id_click = id.clone();
+            quiet_button(theme, &format!("remove-{id}"), "削除", can_remove).when(can_remove, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| this.ask_remove(&id_click, cx)))
+            })
+        });
+
         let confirm = self
             .removing
             .as_ref()
             .filter(|asked| asked.id == id)
             .map(|asked| self.confirm_remove(&name, asked, theme, cx));
+
         div()
             .id(SharedString::from(format!("model-{id}")))
             .debug_selector({
@@ -821,11 +931,12 @@ impl Launcher {
                     .justify_between()
                     .child(
                         div()
+                            .text_size(FS_BODY)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(gpui::relative(1.5))
+                            .line_height(relative(1.4))
                             .child(text(name.clone())),
                     )
-                    .child(row().child(fetch).child(stop).child(remove)),
+                    .child(row().children(fetch).children(stop).children(remove)),
             )
             .child(
                 div()
@@ -834,7 +945,8 @@ impl Launcher {
                         move || format!("model-detail-{id}")
                     })
                     .text_size(FS_SM)
-                    .line_height(gpui::relative(1.5))
+                    .font_features(tabular())
+                    .line_height(relative(1.5))
                     .text_color(theme.muted)
                     .child(text(line)),
             )
@@ -847,8 +959,7 @@ impl Launcher {
             .children(confirm)
     }
 
-    /// Why the last fetch of the model of `id` failed or could not begin: a failure of a fetch
-    /// in a few words, with the button that opens the log which has it in full.
+    /// Why the last fetch of the model of `id` failed or could not begin.
     fn model_trouble(
         &self,
         id: &str,
@@ -861,7 +972,6 @@ impl Launcher {
                 trouble(theme, &format!("model-{id}"), why.text.clone()).into_any_element(),
             );
         }
-        // the line wraps on its own, the button under it
         Some(
             div()
                 .flex()
@@ -874,7 +984,7 @@ impl Launcher {
                     format!("{}（詳しくはログ）", why.text),
                 ))
                 .child(
-                    button(theme, &format!("model-log-{id}"), "ログを開く", true).on_click(
+                    quiet_button(theme, &format!("model-log-{id}"), "ログを開く", true).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.machine.open(&this.models_log(), cx);
                         }),
@@ -890,7 +1000,7 @@ impl Launcher {
     }
 
     /// The question before a model is removed: what goes, what stays and who needs it, and the
-    /// two answers.
+    /// two answers (destructive confirm + secondary cancel).
     fn confirm_remove(
         &self,
         name: &str,
@@ -900,7 +1010,7 @@ impl Launcher {
     ) -> impl IntoElement + use<> {
         let answers = row()
             .child(
-                button(theme, "remove-go", "削除する", true)
+                destructive_button(theme, "remove-go", "削除する", true)
                     .on_click(cx.listener(|this, _, _, cx| this.remove_model(cx))),
             )
             .child(
@@ -921,8 +1031,7 @@ impl Launcher {
         .child(answers)
     }
 
-    /// A question before files of models go: what goes and what stays, each by its role and
-    /// path, a file that stays with the models that need it; its answers follow.
+    /// A question before files of models go: what goes and what stays.
     fn question(
         &self,
         theme: &super::Theme,
@@ -973,14 +1082,13 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(SP_3)
-            .px(SP_3)
-            .py(SP_3)
+            .p(SP_3)
             .border_1()
-            .border_color(theme.border)
+            .border_color(theme.danger)
             .rounded(RADIUS_SM)
-            .bg(theme.surface_raised)
+            .bg(theme.surface)
             .text_size(FS_SM)
-            .line_height(gpui::relative(1.5))
+            .line_height(relative(1.5))
             .child(text(question))
             .child(
                 div()
@@ -1001,27 +1109,6 @@ impl Launcher {
     }
 }
 
-/// A heading within a group: body-sm, semibold, muted.
-fn subheading(theme: &super::Theme, title: &str) -> impl IntoElement + use<> {
-    div()
-        .id(SharedString::from(format!("subheading-{title}")))
-        .role(Role::Heading)
-        .text_size(FS_SM)
-        .font_weight(FontWeight::SEMIBOLD)
-        .line_height(gpui::relative(1.5))
-        .text_color(theme.muted)
-        .child(text(title.to_owned()))
-}
-
-/// A quiet line: body-sm, muted.
-fn note_line(theme: &super::Theme, said: String) -> impl IntoElement + use<> {
-    div()
-        .text_size(FS_SM)
-        .line_height(gpui::relative(1.5))
-        .text_color(theme.muted)
-        .child(text(said))
-}
-
 /// A long value in full, wrapped: a path or an address.
 fn path_box(theme: &super::Theme, id: &str, value: &str) -> impl IntoElement + use<> {
     let selector = id.to_owned();
@@ -1038,8 +1125,8 @@ fn path_box(theme: &super::Theme, id: &str, value: &str) -> impl IntoElement + u
         .border_1()
         .border_color(theme.border)
         .rounded(RADIUS_SM)
-        .bg(theme.surface_raised)
-        .text_size(FS_BODY)
-        .line_height(gpui::relative(1.5))
+        .bg(theme.surface)
+        .text_size(FS_SM)
+        .line_height(relative(1.5))
         .child(text(value.to_owned()))
 }

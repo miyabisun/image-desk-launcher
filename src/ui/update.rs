@@ -1,22 +1,20 @@
-//! The update in the window: the server beside the launcher asked its version and the latest
-//! releases of both looked up as the window opens and when asked; on asking, the archives of what
-//! is newer (or of the server, when none is installed) fetched and checked, ComfyUI and the server
-//! stopped, the files put in their place and the launcher started anew, which starts again what
-//! ran before. A record of an update cut off is mended as the window opens. All of it is told in
-//! a row of the top.
+//! Updates for the launcher and server: automatic checks on startup, conditional top banner
+//! when action or a previous update result needs attention, and manual check/update controls in
+//! the settings tab.
 
 use std::sync::Arc;
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px, relative,
 };
 use semver::Version;
 
 use super::{
     Launcher, Theme,
-    theme::FS_SM,
-    widgets::{button, row, text},
+    theme::{FS_SM, RADIUS_SM, SP_2, SP_3, SP_4, tabular},
+    view_model::show_update_banner,
+    widgets::{button, card, row, section, text},
 };
 use crate::{
     comfyui::phase::Phase as ComfyPhase,
@@ -24,7 +22,7 @@ use crate::{
     update::{
         fetch::{Job, parts},
         swap::{Mended, Running},
-        updater::{Doing, Event, mended},
+        updater::{Doing, Event, Installed, mended},
     },
 };
 
@@ -107,7 +105,7 @@ impl Launcher {
     }
 
     /// Begins to take the update to the latest releases, if it can be now.
-    fn take_update(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn take_update(&mut self, cx: &mut Context<Self>) {
         let Some(taking) = self.updater.begin_update(self.update_holds()) else {
             return;
         };
@@ -242,9 +240,85 @@ impl Launcher {
         }
     }
 
-    /// The row of the top about the update: where it stands, and its buttons, with the one of
-    /// the settings after them.
-    pub(super) fn update_row(
+    /// Conditional top-of-page banner shown only when an update is offered, in progress, failed,
+    /// or has a result note from the previous restart.
+    pub(super) fn update_banner(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if !show_update_banner(&self.updater, self.tab) {
+            return None;
+        }
+        let holds = self.update_holds();
+        let said = self.updater.said();
+        let action = if self.updater.can_stop() {
+            Some(
+                button(theme, "stop-update", "中止", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_update(cx))),
+            )
+        } else if self.updater.offer().is_some() {
+            let can = self.updater.can_update(holds);
+            let label = if self.updater.installed == Installed::Absent {
+                "導入"
+            } else {
+                "更新"
+            };
+            Some(button(theme, "update", label, can).when(can, |b| {
+                b.on_click(cx.listener(|this, _, _, cx| this.take_update(cx)))
+            }))
+        } else {
+            None
+        };
+        let failed = matches!(self.updater.doing, Doing::Failed(_));
+
+        Some(
+            div()
+                .id("update-banner")
+                .debug_selector(|| "update-banner".to_owned())
+                .role(Role::Status)
+                .aria_label(said.clone())
+                .flex()
+                .flex_col()
+                .gap(SP_2)
+                .px(SP_4)
+                .py(SP_3)
+                .rounded(RADIUS_SM)
+                .border_1()
+                .border_color(if failed { theme.danger } else { theme.border })
+                .bg(if failed {
+                    theme.danger_subtle
+                } else {
+                    theme.surface_raised
+                })
+                .child(
+                    row()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("update-state")
+                                .debug_selector(|| "update-state".to_owned())
+                                .flex_1()
+                                .flex_basis(px(200.))
+                                .min_w(px(0.))
+                                .text_size(FS_SM)
+                                .font_features(tabular())
+                                .line_height(relative(1.5))
+                                .text_color(if failed {
+                                    theme.danger
+                                } else {
+                                    theme.on_surface
+                                })
+                                .child(text(said)),
+                        )
+                        .children(action),
+                )
+                .children(self.update_line(theme)),
+        )
+    }
+
+    /// Version and manual update section inside the settings tab.
+    pub(super) fn update_group(
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -254,49 +328,48 @@ impl Launcher {
         let check = button(theme, "check-update", "更新を確認", can_check).when(can_check, |b| {
             b.on_click(cx.listener(|this, _, _, cx| this.check_update(cx)))
         });
-        // the button of the update stops its fetch while it goes on
         let take = if self.updater.can_stop() {
-            button(theme, "stop-update", "中止", true)
-                .on_click(cx.listener(|this, _, _, cx| this.stop_update(cx)))
+            Some(
+                button(theme, "settings-stop-update", "中止", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_update(cx))),
+            )
         } else {
             let can = self.updater.can_update(holds);
-            button(theme, "update", "更新", can).when(can, |b| {
-                b.on_click(cx.listener(|this, _, _, cx| this.take_update(cx)))
+            self.updater.offer().map(|_| {
+                button(theme, "settings-update", "更新", can).when(can, |b| {
+                    b.on_click(cx.listener(|this, _, _, cx| this.take_update(cx)))
+                })
             })
         };
         let said = self.updater.said();
-        row()
-            .justify_between()
-            .child(
-                div()
-                    .id("update-state")
-                    .debug_selector(|| "update-state".to_owned())
-                    // as long as it says, it wraps within the window
-                    .flex_1()
-                    .flex_basis(px(200.))
-                    .min_w(px(0.))
-                    .role(gpui::Role::Status)
-                    .aria_label(said.clone())
-                    .text_size(FS_SM)
-                    .line_height(gpui::relative(1.5))
-                    .child(text(said)),
-            )
-            .child(
-                row()
-                    .child(check)
-                    .child(take)
-                    .child(self.settings_button(theme, cx)),
-            )
+        section(theme, "update", "バージョンと更新").child(
+            card(theme, "card-update", "バージョンと更新")
+                .child(
+                    div()
+                        .id("settings-update-state")
+                        .debug_selector(|| "settings-update-state".to_owned())
+                        .role(Role::Status)
+                        .aria_label(said.clone())
+                        .text_size(FS_SM)
+                        .font_features(tabular())
+                        .line_height(relative(1.5))
+                        .text_color(theme.on_surface)
+                        .child(text(said)),
+                )
+                .children(self.update_line(theme))
+                .child(row().child(check).children(take)),
+        )
     }
 
-    /// The line of the top under it about the update, if there is anything more to say.
+    /// The secondary update line, if there is a failure, hold notice, or previous update result.
     pub(super) fn update_line(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
         let line = self.updater.line(self.update_holds())?;
         Some(
             div()
                 .debug_selector(|| "update-line".to_owned())
                 .text_size(FS_SM)
-                .line_height(gpui::relative(1.5))
+                .font_features(tabular())
+                .line_height(relative(1.5))
                 .text_color(if line.failed {
                     theme.danger
                 } else {
