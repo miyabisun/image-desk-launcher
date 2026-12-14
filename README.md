@@ -1,6 +1,6 @@
 # image-desk-launcher
 
-A window for Windows that sets up and runs [image-desk](https://github.com/miyabi-sunny-side/image-desk),
+A window for Windows that sets up and runs [image-desk](https://git.sis.jp/miyabisun/image-desk),
 a small web server for drawing still pictures in quick rounds with
 [ComfyUI](https://github.com/comfyanonymous/ComfyUI). It installs ComfyUI with everything it
 runs in, fetches the models of image-desk's catalog, installs the server, starts and stops
@@ -10,7 +10,7 @@ from the releases of its own repository.
 The launcher is drawn with [GPUI](https://www.gpui.rs/) in pure Rust and needs no WebView. It
 needs neither Git nor Python nor a compiler on the machine: it fetches what it installs from
 where it is published, each file pinned to its version and checked against its SHA-256. What the
-server and its page do is told in [image-desk's README](https://github.com/miyabi-sunny-side/image-desk#readme).
+server and its page do is told in [image-desk's README](https://git.sis.jp/miyabisun/image-desk#readme).
 
 ## Install
 
@@ -23,7 +23,7 @@ Download `image-desk-launcher-windows-x86_64.zip` and its `.sha256` file from th
 | `LICENSE` | Its license |
 
 The launcher installs the server from
-[image-desk's releases](https://github.com/miyabi-sunny-side/image-desk/releases) as it is first
+[image-desk's releases](https://git.sis.jp/miyabisun/image-desk/releases) as it is first
 started (see [First start](#first-start)).
 
 In PowerShell, compare the printed hash with the one in the `.sha256` file, then unpack the
@@ -90,10 +90,10 @@ come and how long the stage has taken.
    server's inpainting draws with; it is pure Python and needs no package beyond ComfyUI's
 5. The custom node [ComfyUI-KSR-Unofficial](https://github.com/the-aSak/ComfyUI-KSR-Unofficial)
    (commit `d4d6038`, MIT), whose `KandinskySRModelLoader` and `KandinskySRUpscale` run the
-   server's [upscale](https://github.com/miyabi-sunny-side/image-desk#upscales-and-cutouts); it
+   server's [upscale](https://git.sis.jp/miyabisun/image-desk#upscales-and-cutouts); it
    is pure Python and needs no package beyond ComfyUI's
 6. image-desk's own node of the
-   [cutout](https://github.com/miyabi-sunny-side/image-desk#upscales-and-cutouts)
+   [cutout](https://git.sis.jp/miyabisun/image-desk#upscales-and-cutouts)
    (`image-desk-ben3`), built into the launcher from the commit of image-desk it is built with
    and written from it, so it is always the one of the launcher's release; it needs
    transformers and OpenCV
@@ -132,7 +132,7 @@ named, with **設定** to choose another, and otherwise the exit code with the l
 server wrote. A server not installed yet is told with the path it was looked for at. The server
 listens on this machine alone (`HOST=127.0.0.1`), so that Windows asks nothing of its firewall,
 on port 5020, with the
-[restricted categories](https://github.com/miyabi-sunny-side/image-desk#restricted-categories)
+[restricted categories](https://git.sis.jp/miyabisun/image-desk#restricted-categories)
 on, unless **設定** says otherwise. It is given neither `--config` nor `--state`: it reads the
 settings file the launcher writes into and keeps the pictures in its own state directory, so
 they stay where they are when the install folder changes. **停止** stops it, **ログを開く** opens
@@ -140,12 +140,12 @@ they stay where they are when the install folder changes. **停止** stops it, *
 launcher is closed.
 
 The launcher keeps four settings of the server in the server's
-[settings file](https://github.com/miyabi-sunny-side/image-desk#files), so that the server,
+[settings file](https://git.sis.jp/miyabisun/image-desk#files), so that the server,
 started by hand as well, draws with what the launcher set up: `comfyui`, the address of the
 ComfyUI it manages (`http://127.0.0.1:8188`, or the port of `comfyui_port`); `catalogs`, the
 local `catalog.yaml` saved beside `launcher.yaml` when valid; `comfyui_models`, the `models`
 folder of the install folder, which the server
-puts the [LoRAs](https://github.com/miyabi-sunny-side/image-desk#loras) it installs into; and
+puts the [LoRAs](https://git.sis.jp/miyabisun/image-desk#loras) it installs into; and
 `llm`, the LLM of **設定** (none when none is set there, which takes away an `llm` written into
 the file by hand; its `timeout` is left to the server's default). The launcher writes them as it
 opens and whenever they change (`comfyui_models` follows the install folder), keeps the other
@@ -172,7 +172,7 @@ The catalog's models are listed by family, those that draw first and those that 
 pictures after them, their headings marked （加工）, and then its tools under
 **道具（2 倍化・背景の切り抜き）**, each named with what it does; a tool is fetched, stopped and
 removed as a model is. The catalog format is described in
-[image-desk's README](https://github.com/miyabi-sunny-side/image-desk#models).
+[image-desk's README](https://git.sis.jp/miyabisun/image-desk#models).
 
 Each model shows 未導入 (not there), 取得中 (being fetched, with the file, how much of it has
 come and how fast), 取得待ち (waiting for the one before it) or 導入済み (installed), with the
@@ -207,7 +207,7 @@ with the names of those models.
 
 The launcher and the server are published apart, each with versions of its own: the launcher in
 the [releases of this repository](https://github.com/miyabisun/image-desk-launcher/releases), the
-server in [image-desk's](https://github.com/miyabi-sunny-side/image-desk/releases). Under the
+server in [image-desk's](https://git.sis.jp/miyabisun/image-desk/releases). Under the
 lamps, the top says the launcher's version and the version of the server beside it, which the
 launcher asks it (`image-desk.exe --version`), or that no server is installed, and which of them
 has a newer release. It asks and looks them up as the window opens and with **更新を確認**. The
@@ -248,7 +248,7 @@ have the Windows archive alone, so on Linux the launcher looks up and takes the 
 alone. To try an update made on this machine, `IMAGE_DESK_UPDATE_FROM` names a place to look for
 both repositories in place of `https://github.com`, laid out as GitHub's pages are
 (`<place>/miyabisun/image-desk-launcher/releases/…` and
-`<place>/miyabi-sunny-side/image-desk/releases/…`), to a launcher built with debug assertions
+`<place>/miyabisun/image-desk/releases/…`), to a launcher built with debug assertions
 (`cargo build` without `--release`); a release build looks on GitHub whatever it names, and logs
 that it did.
 
@@ -258,7 +258,7 @@ that it did.
 first group, **サーバーの起動**, says how the server and ComfyUI are started:
 
 - **成人向けカテゴリの辞書** turns the
-  [restricted categories](https://github.com/miyabi-sunny-side/image-desk#restricted-categories)
+  [restricted categories](https://git.sis.jp/miyabisun/image-desk#restricted-categories)
   on (the default) or off.
 - **サーバーのポート** (5020) and **ComfyUI のポート** (8188), each from 1 to 65535 and not the
   same. A port another program takes is told as the server or ComfyUI starts.
@@ -268,7 +268,7 @@ first group, **サーバーの起動**, says how the server and ComfyUI are star
   machines open it at (this machine's address and the port). **ブラウザで開く** still opens it at
   `127.0.0.1`, and ComfyUI listens on this machine alone either way.
 - **LLM の接続先**: the address of an API like OpenAI's that
-  [converts prompts](https://github.com/miyabi-sunny-side/image-desk#converting-prompts) between
+  [converts prompts](https://git.sis.jp/miyabisun/image-desk#converting-prompts) between
   tags and words, empty (the default) for none, and once one is typed, the name of its model and
   its key, both if it needs them. The key is shown as dots and not copied, and the launcher writes
   it into no log; it is kept as written in `launcher.yaml` and in the server's settings file,
@@ -366,11 +366,11 @@ cargo build --locked --release
 ```
 
 The executable is `target/release/image-desk-launcher.exe` on Windows. Cargo fetches the crates
-it shares with the server from [image-desk](https://github.com/miyabi-sunny-side/image-desk) at
+it shares with the server from [image-desk](https://git.sis.jp/miyabisun/image-desk) at
 the commit `Cargo.toml` names (see [The image-desk it is built with](#the-image-desk-it-is-built-with)).
 The launcher starts the server it finds beside itself (`image-desk.exe`, or `image-desk` on
 Linux), which **更新** installs there from image-desk's latest release, beside a build as well. A
-server built as [image-desk's README](https://github.com/miyabi-sunny-side/image-desk#build-from-source)
+server built as [image-desk's README](https://git.sis.jp/miyabisun/image-desk#build-from-source)
 tells can be put there instead.
 
 It also builds and runs on Linux, where it needs the development files of libxcb, libxkbcommon
@@ -446,7 +446,7 @@ it was made from. A custom node that needs no package (no `requirements.txt`) is
 
 ## The image-desk it is built with
 
-The launcher takes four crates from [image-desk](https://github.com/miyabi-sunny-side/image-desk),
+The launcher takes four crates from [image-desk](https://git.sis.jp/miyabisun/image-desk),
 all at one commit (`rev` in `Cargo.toml`): `image-desk-catalog` (the catalog of the models built
 in, and the reading of catalogs), `image-desk-config` (the server's settings file),
 `image-desk-paths` (where the server and the launcher keep their files) and `image-desk-nodes`

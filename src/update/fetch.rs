@@ -326,7 +326,7 @@ mod tests {
                 )
             })
             .collect();
-        let server = "https://github.com/miyabi-sunny-side/image-desk/releases/download/v0.2.0/image-desk-windows-x86_64.zip";
+        let server = "https://github.com/miyabisun/image-desk/releases/download/v0.2.0/image-desk-windows-x86_64.zip";
         let launcher = "https://github.com/miyabisun/image-desk-launcher/releases/download/v0.3.0/image-desk-launcher-windows-x86_64.zip";
         assert_eq!(
             taken,
@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(on_linux.len(), 1);
         assert_eq!(
             on_linux[0].archive,
-            "http://127.0.0.1:5999/miyabi-sunny-side/image-desk/releases/download/v0.2.0/image-desk-linux-x86_64.tar.gz"
+            "http://127.0.0.1:5999/miyabisun/image-desk/releases/download/v0.2.0/image-desk-linux-x86_64.tar.gz"
         );
         assert_eq!(
             parts(&both, Os::Linux, "https://github.com").len(),

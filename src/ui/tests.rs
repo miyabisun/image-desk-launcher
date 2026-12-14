@@ -2632,7 +2632,7 @@ fn the_latest_releases_are_looked_up_as_the_window_opens_and_on_asking(cx: &mut 
         sources(&fake),
         [
             "https://example.com/miyabisun/image-desk-launcher",
-            "https://example.com/miyabi-sunny-side/image-desk"
+            "https://example.com/miyabisun/image-desk"
         ]
     );
     assert_eq!(fake.versions_asked.borrow()[0].0, places.server_program);
@@ -2722,7 +2722,7 @@ fn newer_releases_are_fetched_each_from_its_own_repository(cx: &mut TestAppConte
             [
                 (
                     Program::Server,
-                    "https://example.com/miyabi-sunny-side/image-desk/releases/download/v0.2.0/image-desk-windows-x86_64.zip".to_owned()
+                    "https://example.com/miyabisun/image-desk/releases/download/v0.2.0/image-desk-windows-x86_64.zip".to_owned()
                 ),
                 (
                     Program::Launcher,
@@ -2856,7 +2856,7 @@ fn a_server_not_installed_is_installed_with_the_update_and_the_launcher_alone_on
             .iter()
             .map(|(source, _)| source.clone())
             .collect::<Vec<_>>(),
-        ["https://example.com/miyabi-sunny-side/image-desk"],
+        ["https://example.com/miyabisun/image-desk"],
         "the launcher's releases have no archive for Linux"
     );
     answer_installed(&fake, vcx, Installed::Absent);
@@ -2886,7 +2886,7 @@ fn a_server_not_installed_is_installed_with_the_update_and_the_launcher_alone_on
         assert_eq!(
             archives,
             [
-                "https://example.com/miyabi-sunny-side/image-desk/releases/download/v0.2.0/image-desk-linux-x86_64.tar.gz"
+                "https://example.com/miyabisun/image-desk/releases/download/v0.2.0/image-desk-linux-x86_64.tar.gz"
             ]
         );
     }

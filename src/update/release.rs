@@ -63,7 +63,7 @@ impl Program {
     #[must_use]
     pub const fn repository(self) -> &'static str {
         match self {
-            Self::Server => "miyabi-sunny-side/image-desk",
+            Self::Server => "miyabisun/image-desk",
             Self::Launcher => "miyabisun/image-desk-launcher",
         }
     }
@@ -246,7 +246,7 @@ mod tests {
     fn each_program_is_taken_from_its_own_repository() {
         assert_eq!(
             Program::Server.source(GITHUB),
-            "https://github.com/miyabi-sunny-side/image-desk"
+            "https://github.com/miyabisun/image-desk"
         );
         assert_eq!(
             Program::Launcher.source(GITHUB),
@@ -296,8 +296,8 @@ mod tests {
             "https://github.com/miyabisun/image-desk-launcher/releases/tag/v0.2.0/more",
             "https://github.com/miyabisun/image-desk-launcher-old/releases",
             "https://github.com/someone/else/releases/tag/v9.0.0",
-            "https://github.com/miyabi-sunny-side/image-desk/releases/tag/v9.0.0",
-            "https://github.com/miyabi-sunny-side/image-desk/releases",
+            "https://github.com/miyabisun/image-desk/releases/tag/v9.0.0",
+            "https://github.com/miyabisun/image-desk/releases",
             "https://example.com/miyabisun/image-desk-launcher/releases/tag/v9.0.0",
             "https://github.com/login",
         ] {
@@ -305,13 +305,13 @@ mod tests {
         }
         let local = Program::Server.source("http://127.0.0.1:5999");
         assert_eq!(
-            latest_of(&local, "/miyabi-sunny-side/image-desk/releases/tag/v0.2.1"),
+            latest_of(&local, "/miyabisun/image-desk/releases/tag/v0.2.1"),
             release("0.2.1")
         );
         assert_eq!(
             latest_of(
                 &local,
-                "http://127.0.0.1:5999/miyabi-sunny-side/image-desk/releases/tag/v0.2.1"
+                "http://127.0.0.1:5999/miyabisun/image-desk/releases/tag/v0.2.1"
             ),
             release("0.2.1")
         );
@@ -374,7 +374,7 @@ mod tests {
     fn the_files_of_a_release_lie_under_its_tag() {
         let asset = Program::Server.asset(Os::Windows).unwrap();
         let source = Program::Server.source(GITHUB);
-        let archive = "https://github.com/miyabi-sunny-side/image-desk/releases/download/v0.3.0/image-desk-windows-x86_64.zip".to_owned();
+        let archive = "https://github.com/miyabisun/image-desk/releases/download/v0.3.0/image-desk-windows-x86_64.zip".to_owned();
         assert_eq!(
             files(&source, &version("0.3.0"), &asset),
             (archive.clone(), format!("{archive}.sha256"))
