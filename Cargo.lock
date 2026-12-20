@@ -2937,7 +2937,7 @@ dependencies = [
 [[package]]
 name = "image-desk-catalog"
 version = "0.1.0"
-source = "git+ssh://git@git.sis.jp:2222/miyabisun/image-desk.git?rev=0c85b25e8685d2d1748565beb9d419b0e4549b2d#0c85b25e8685d2d1748565beb9d419b0e4549b2d"
+source = "git+https://git.sis.jp/miyabisun/image-desk.git?rev=0c85b25e8685d2d1748565beb9d419b0e4549b2d#0c85b25e8685d2d1748565beb9d419b0e4549b2d"
 dependencies = [
  "serde",
  "serde_norway",
@@ -2946,7 +2946,7 @@ dependencies = [
 [[package]]
 name = "image-desk-config"
 version = "0.1.0"
-source = "git+ssh://git@git.sis.jp:2222/miyabisun/image-desk.git?rev=0c85b25e8685d2d1748565beb9d419b0e4549b2d#0c85b25e8685d2d1748565beb9d419b0e4549b2d"
+source = "git+https://git.sis.jp/miyabisun/image-desk.git?rev=0c85b25e8685d2d1748565beb9d419b0e4549b2d#0c85b25e8685d2d1748565beb9d419b0e4549b2d"
 dependencies = [
  "image-desk-catalog",
  "serde",
@@ -2984,12 +2984,12 @@ dependencies = [
 [[package]]
 name = "image-desk-nodes"
 version = "0.1.0"
-source = "git+ssh://git@git.sis.jp:2222/miyabisun/image-desk.git?rev=0c85b25e8685d2d1748565beb9d419b0e4549b2d#0c85b25e8685d2d1748565beb9d419b0e4549b2d"
+source = "git+https://git.sis.jp/miyabisun/image-desk.git?rev=0c85b25e8685d2d1748565beb9d419b0e4549b2d#0c85b25e8685d2d1748565beb9d419b0e4549b2d"
 
 [[package]]
 name = "image-desk-paths"
 version = "0.1.0"
-source = "git+ssh://git@git.sis.jp:2222/miyabisun/image-desk.git?rev=0c85b25e8685d2d1748565beb9d419b0e4549b2d#0c85b25e8685d2d1748565beb9d419b0e4549b2d"
+source = "git+https://git.sis.jp/miyabisun/image-desk.git?rev=0c85b25e8685d2d1748565beb9d419b0e4549b2d#0c85b25e8685d2d1748565beb9d419b0e4549b2d"
 
 [[package]]
 name = "image-webp"
