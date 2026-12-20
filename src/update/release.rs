@@ -3,10 +3,8 @@
 //! whether it is newer than what runs, and which of its files this system takes.
 //!
 //! The latest release is told by where the repository's `/releases/latest` page sends to
-//! (`/releases/tag/v0.3.0`, or the list of releases while none is published), not by GitHub's
-//! API: the API answers 60 requests an hour without a token, counted for every machine behind the
-//! same address, and once they are spent it refuses until the hour is over, while the web pages
-//! have no such count. The files of a release lie at `/releases/download/<tag>/<name>`.
+//! (`/releases/tag/v0.3.0`, or HTTP 404 / the list of releases while none is published), without
+//! calling an authenticated API. The files of a release lie at `/releases/download/<tag>/<name>`.
 
 use std::ffi::OsString;
 
@@ -15,38 +13,22 @@ use semver::Version;
 use crate::comfyui::pins::Kind;
 
 /// Where the repositories are published.
-pub const GITHUB: &str = "https://github.com";
+pub const DEFAULT_HOST: &str = "https://git.sis.jp";
 
 /// The variable of the environment that names another place to look for the repositories, laid
-/// out as GitHub's web pages are (`<place>/<owner>/<name>/releases/…`): for tests and for trying
-/// an update made on this machine, in a build with debug assertions alone.
+/// out as Forgejo/GitHub release web pages are (`<place>/<owner>/<name>/releases/…`): for tests,
+/// mirrors, and trying an update made on this machine.
 pub const FROM: &str = "IMAGE_DESK_UPDATE_FROM";
 
-/// Where the repositories are looked for: GitHub, unless the environment `var` reads from names
-/// another place and the launcher is a build with debug assertions. A release build looks on
-/// GitHub whatever it names.
+/// Where the repositories are looked for: [`DEFAULT_HOST`], unless the environment `var` reads
+/// from names another place in [`FROM`].
 #[must_use]
 pub fn host(var: impl Fn(&str) -> Option<OsString>) -> String {
-    host_of(var, cfg!(debug_assertions))
-}
-
-/// As [`host`], the place named taken when `takes`, and else told of and left.
-fn host_of(var: impl Fn(&str) -> Option<OsString>, takes: bool) -> String {
-    let named = var(FROM)
+    var(FROM)
         .and_then(|from| from.into_string().ok())
         .map(|from| from.trim_end_matches('/').to_owned())
-        .filter(|from| !from.is_empty());
-    match named {
-        Some(from) if takes => from,
-        Some(from) => {
-            tracing::warn!(
-                "{FROM} names {from}, which a release build does not take: releases are looked \
-                 for on {GITHUB}"
-            );
-            GITHUB.to_owned()
-        }
-        None => GITHUB.to_owned(),
-    }
+        .filter(|from| !from.is_empty())
+        .unwrap_or_else(|| DEFAULT_HOST.to_owned())
 }
 
 /// A program an update takes, from the releases of its own repository.
@@ -215,8 +197,8 @@ mod tests {
     }
 
     #[test]
-    fn the_repositories_are_looked_for_on_github_unless_the_environment_names_another_place() {
-        assert_eq!(host(|_| None), GITHUB);
+    fn the_repositories_are_looked_for_on_forgejo_unless_the_environment_names_another_place() {
+        assert_eq!(host(|_| None), "https://git.sis.jp");
         let local = |key: &str| (key == FROM).then(|| OsString::from("http://127.0.0.1:5999/a/"));
         assert_eq!(
             host(local),
@@ -225,47 +207,35 @@ mod tests {
         );
         assert_eq!(
             host(|_| Some(OsString::new())),
-            GITHUB,
+            "https://git.sis.jp",
             "an empty one is none"
         );
     }
 
     #[test]
-    fn a_release_build_looks_on_github_whatever_the_environment_names() {
-        let local = |key: &str| (key == FROM).then(|| OsString::from("http://127.0.0.1:5999"));
-        assert_eq!(
-            host_of(local, true),
-            "http://127.0.0.1:5999",
-            "a debug build"
-        );
-        assert_eq!(host_of(local, false), GITHUB, "a release build");
-        assert_eq!(host_of(|_| None, false), GITHUB);
-    }
-
-    #[test]
     fn each_program_is_taken_from_its_own_repository() {
         assert_eq!(
-            Program::Server.source(GITHUB),
-            "https://github.com/miyabisun/image-desk"
+            Program::Server.source(DEFAULT_HOST),
+            "https://git.sis.jp/miyabisun/image-desk"
         );
         assert_eq!(
-            Program::Launcher.source(GITHUB),
-            "https://github.com/miyabisun/image-desk-launcher"
+            Program::Launcher.source(DEFAULT_HOST),
+            "https://git.sis.jp/miyabisun/image-desk-launcher"
         );
         assert_eq!(
             Program::Launcher.source("http://127.0.0.1:5999"),
             "http://127.0.0.1:5999/miyabisun/image-desk-launcher",
-            "the place named stands in for GitHub"
+            "the place named stands in for the default host"
         );
     }
 
     #[test]
     fn the_latest_release_is_the_tag_of_the_page_it_sends_to_and_none_the_list_of_releases() {
-        let source = Program::Launcher.source(GITHUB);
+        let source = Program::Launcher.source(DEFAULT_HOST);
         let latest = |location: &str| latest_of(&source, location);
         let release = |text: &str| Some(Latest::Release(version(text)));
         assert_eq!(
-            latest("https://github.com/miyabisun/image-desk-launcher/releases/tag/v0.2.0"),
+            latest("https://git.sis.jp/miyabisun/image-desk-launcher/releases/tag/v0.2.0"),
             release("0.2.0")
         );
         assert_eq!(
@@ -274,12 +244,12 @@ mod tests {
             "a path on the same server"
         );
         assert_eq!(
-            latest("https://github.com/miyabisun/image-desk-launcher/releases/tag/v0.3.0-rc.1"),
+            latest("https://git.sis.jp/miyabisun/image-desk-launcher/releases/tag/v0.3.0-rc.1"),
             release("0.3.0-rc.1")
         );
-        // where GitHub sends to while no release is published
+        // where a host sends to while no release is published
         assert_eq!(
-            latest("https://github.com/miyabisun/image-desk-launcher/releases"),
+            latest("https://git.sis.jp/miyabisun/image-desk-launcher/releases"),
             Some(Latest::Unpublished)
         );
         assert_eq!(
@@ -287,19 +257,19 @@ mod tests {
             Some(Latest::Unpublished)
         );
         for none in [
-            "https://github.com/miyabisun/image-desk-launcher",
-            "https://github.com/miyabisun/image-desk-launcher/releases/latest",
-            "https://github.com/miyabisun/image-desk-launcher/releases/tag/",
-            "https://github.com/miyabisun/image-desk-launcher/releases/tag/nightly",
-            "https://github.com/miyabisun/image-desk-launcher/releases/tag/0.2.0",
-            "https://github.com/miyabisun/image-desk-launcher/releases/tag/v0.2",
-            "https://github.com/miyabisun/image-desk-launcher/releases/tag/v0.2.0/more",
-            "https://github.com/miyabisun/image-desk-launcher-old/releases",
-            "https://github.com/someone/else/releases/tag/v9.0.0",
-            "https://github.com/miyabisun/image-desk/releases/tag/v9.0.0",
-            "https://github.com/miyabisun/image-desk/releases",
+            "https://git.sis.jp/miyabisun/image-desk-launcher",
+            "https://git.sis.jp/miyabisun/image-desk-launcher/releases/latest",
+            "https://git.sis.jp/miyabisun/image-desk-launcher/releases/tag/",
+            "https://git.sis.jp/miyabisun/image-desk-launcher/releases/tag/nightly",
+            "https://git.sis.jp/miyabisun/image-desk-launcher/releases/tag/0.2.0",
+            "https://git.sis.jp/miyabisun/image-desk-launcher/releases/tag/v0.2",
+            "https://git.sis.jp/miyabisun/image-desk-launcher/releases/tag/v0.2.0/more",
+            "https://git.sis.jp/miyabisun/image-desk-launcher-old/releases",
+            "https://git.sis.jp/someone/else/releases/tag/v9.0.0",
+            "https://git.sis.jp/miyabisun/image-desk/releases/tag/v9.0.0",
+            "https://git.sis.jp/miyabisun/image-desk/releases",
             "https://example.com/miyabisun/image-desk-launcher/releases/tag/v9.0.0",
-            "https://github.com/login",
+            "https://git.sis.jp/login",
         ] {
             assert_eq!(latest(none), None, "{none}");
         }
@@ -373,8 +343,8 @@ mod tests {
     #[test]
     fn the_files_of_a_release_lie_under_its_tag() {
         let asset = Program::Server.asset(Os::Windows).unwrap();
-        let source = Program::Server.source(GITHUB);
-        let archive = "https://github.com/miyabisun/image-desk/releases/download/v0.3.0/image-desk-windows-x86_64.zip".to_owned();
+        let source = Program::Server.source(DEFAULT_HOST);
+        let archive = "https://git.sis.jp/miyabisun/image-desk/releases/download/v0.3.0/image-desk-windows-x86_64.zip".to_owned();
         assert_eq!(
             files(&source, &version("0.3.0"), &asset),
             (archive.clone(), format!("{archive}.sha256"))

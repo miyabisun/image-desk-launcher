@@ -1,4 +1,4 @@
-//! Takes an update from the releases on GitHub with the calls the launcher's 更新 makes: the latest
+//! Takes an update from Forgejo Releases (`https://git.sis.jp`) with the calls the launcher's 更新 makes: the latest
 //! releases looked up, the archive of what is newer (and of the server when none is installed)
 //! fetched and checked against the SHA-256 published beside it, its executable unpacked and asked
 //! its version, and the files put in place step by step with the record of the update kept. It

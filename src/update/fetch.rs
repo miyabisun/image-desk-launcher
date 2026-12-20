@@ -32,8 +32,8 @@ const LOOKUP: Duration = Duration::from_secs(20);
 ///
 /// # Errors
 ///
-/// Why it could not be looked up, in a few words: no connection, or a refusal (GitHub's count of
-/// requests among them) or an answer that is neither.
+/// Why it could not be looked up, in a few words: no connection, or a refusal (rate limiting
+/// among them) or an answer that is neither.
 pub fn latest(source: &str) -> Result<Latest, String> {
     let page = format!("{source}/releases/latest");
     let client = reqwest::blocking::Client::builder()
@@ -45,9 +45,13 @@ pub fn latest(source: &str) -> Result<Latest, String> {
         .map_err(|error| error.to_string())?;
     let response = client.head(&page).send().map_err(|error| {
         tracing::warn!("{page}: {error}");
-        "GitHub につながりません".to_owned()
+        "更新サーバーにつながりません".to_owned()
     })?;
     let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        tracing::info!("{page}: {status}: no release is published yet");
+        return Ok(Latest::Unpublished);
+    }
     if !status.is_redirection() {
         tracing::warn!("{page}: {status}");
         return Err(refusal(status.as_u16()));
@@ -59,7 +63,7 @@ pub fn latest(source: &str) -> Result<Latest, String> {
         .unwrap_or_default();
     let latest = latest_of(source, location).ok_or_else(|| {
         tracing::warn!("{page} sends to {location:?}, neither a release nor the list of them");
-        "GitHub の答えが分かりません".to_owned()
+        "更新サーバーの答えが分かりません".to_owned()
     })?;
     if latest == Latest::Unpublished {
         tracing::info!("{page} sends to {location:?}: no release is published yet");
@@ -67,15 +71,15 @@ pub fn latest(source: &str) -> Result<Latest, String> {
     Ok(latest)
 }
 
-/// Why a lookup that GitHub answered with the status `code` failed, in a few words: its count of
-/// requests spent (429), or else the status. The window says it beside the versions, so it is
+/// Why a lookup that the update host answered with the status `code` failed, in a few words:
+/// rate limiting (429), or else the status. The window says it beside the versions, so it is
 /// short; the log has the address and the status.
 #[must_use]
 pub fn refusal(code: u16) -> String {
     if code == 429 {
-        "GitHub の回数の制限".to_owned()
+        "更新サーバーの回数の制限".to_owned()
     } else {
-        format!("GitHub が HTTP {code} を返しました")
+        format!("更新サーバーが HTTP {code} を返しました")
     }
 }
 
@@ -315,7 +319,7 @@ mod tests {
             server: Some(version("0.2.0")),
             launcher: Some(version("0.3.0")),
         };
-        let taken: Vec<_> = parts(&both, Os::Windows, "https://github.com")
+        let taken: Vec<_> = parts(&both, Os::Windows, "https://git.sis.jp")
             .into_iter()
             .map(|part| {
                 (
@@ -326,8 +330,8 @@ mod tests {
                 )
             })
             .collect();
-        let server = "https://github.com/miyabisun/image-desk/releases/download/v0.2.0/image-desk-windows-x86_64.zip";
-        let launcher = "https://github.com/miyabisun/image-desk-launcher/releases/download/v0.3.0/image-desk-launcher-windows-x86_64.zip";
+        let server = "https://git.sis.jp/miyabisun/image-desk/releases/download/v0.2.0/image-desk-windows-x86_64.zip";
+        let launcher = "https://git.sis.jp/miyabisun/image-desk-launcher/releases/download/v0.3.0/image-desk-launcher-windows-x86_64.zip";
         assert_eq!(
             taken,
             [
@@ -356,17 +360,17 @@ mod tests {
             "http://127.0.0.1:5999/miyabisun/image-desk/releases/download/v0.2.0/image-desk-linux-x86_64.tar.gz"
         );
         assert_eq!(
-            parts(&both, Os::Linux, "https://github.com").len(),
+            parts(&both, Os::Linux, "https://git.sis.jp").len(),
             1,
             "no archive of the launcher for Linux"
         );
     }
 
     #[test]
-    fn a_refusal_of_a_lookup_names_github_s_count_of_requests_or_else_its_status() {
-        assert_eq!(refusal(429), "GitHub の回数の制限");
-        assert_eq!(refusal(403), "GitHub が HTTP 403 を返しました");
-        assert_eq!(refusal(502), "GitHub が HTTP 502 を返しました");
+    fn a_refusal_of_a_lookup_names_rate_limit_or_else_its_status() {
+        assert_eq!(refusal(429), "更新サーバーの回数の制限");
+        assert_eq!(refusal(403), "更新サーバーが HTTP 403 を返しました");
+        assert_eq!(refusal(502), "更新サーバーが HTTP 502 を返しました");
     }
 
     #[test]
@@ -403,6 +407,7 @@ mod tests {
                     "/none/releases/latest",
                     Route::Moved("/none/releases".to_owned()),
                 ),
+                ("/empty/releases/latest", Route::Status(404)),
             ]);
             assert_eq!(
                 latest(&server.url("/a/b")),
@@ -411,7 +416,12 @@ mod tests {
             assert_eq!(
                 latest(&server.url("/none")),
                 Ok(Latest::Unpublished),
-                "none published yet"
+                "none published yet (redirect to releases list)"
+            );
+            assert_eq!(
+                latest(&server.url("/empty")),
+                Ok(Latest::Unpublished),
+                "none published yet (HTTP 404)"
             );
         }
 
@@ -422,9 +432,9 @@ mod tests {
                 ("/odd/releases/latest", Route::Moved("/login".to_owned())),
             ]);
             let why = latest(&server.url("/busy")).unwrap_err();
-            assert_eq!(why, "GitHub の回数の制限");
+            assert_eq!(why, "更新サーバーの回数の制限");
             let why = latest(&server.url("/odd")).unwrap_err();
-            assert_eq!(why, "GitHub の答えが分かりません");
+            assert_eq!(why, "更新サーバーの答えが分かりません");
             let why = latest("http://127.0.0.1:1/a/b").unwrap_err();
             assert!(why.contains("つながりません"), "{why}");
         }

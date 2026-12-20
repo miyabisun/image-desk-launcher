@@ -6,7 +6,7 @@ description = "The window that installs and starts image-desk on Windows"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
-repository = "https://github.com/miyabisun/image-desk-launcher"
+repository = "https://git.sis.jp/miyabisun/image-desk-launcher"
 publish = false
 
 [dependencies]

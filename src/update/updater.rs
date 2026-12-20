@@ -734,11 +734,11 @@ mod tests {
     #[test]
     fn a_release_that_cannot_be_looked_up_is_told_quietly() {
         let mut updater = updater();
-        let offline = || Err("GitHub につながりません".to_owned());
+        let offline = || Err("更新サーバーにつながりません".to_owned());
         looked_up(&mut updater, offline(), offline());
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0・サーバー v0.1.3・最新のバージョンを確かめられません（GitHub につながりません）"
+            "ランチャー v0.2.0・サーバー v0.1.3・最新のバージョンを確かめられません（更新サーバーにつながりません）"
         );
         assert_eq!(updater.line(false), None, "said once");
         assert!(updater.can_check() && !updater.can_update(false));
@@ -746,7 +746,7 @@ mod tests {
         looked_up(&mut updater, Ok(release("0.3.0")), offline());
         assert_eq!(
             updater.said(),
-            "ランチャー v0.2.0（新しいバージョン v0.3.0）・サーバー v0.1.3・サーバーの最新のバージョンを確かめられません（GitHub につながりません）"
+            "ランチャー v0.2.0（新しいバージョン v0.3.0）・サーバー v0.1.3・サーバーの最新のバージョンを確かめられません（更新サーバーにつながりません）"
         );
         assert_eq!(updater.offer(), Some(taking(None, Some("0.3.0"))));
     }

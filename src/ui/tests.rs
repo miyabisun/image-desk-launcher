@@ -2672,13 +2672,13 @@ fn the_latest_releases_are_looked_up_as_the_window_opens_and_on_asking(cx: &mut 
         "the server is asked again"
     );
     answer_installed(&fake, vcx, Installed::Version(server_version()));
-    let offline = || Err("GitHub につながりません".to_owned());
+    let offline = || Err("更新サーバーにつながりません".to_owned());
     answer_latest(&fake, vcx, Program::Launcher, offline());
     answer_latest(&fake, vcx, Program::Server, offline());
     assert!(shows(
         vcx,
         &format!(
-            "ランチャー v{}・サーバー v0.1.3・最新のバージョンを確かめられません（GitHub につながりません）",
+            "ランチャー v{}・サーバー v0.1.3・最新のバージョンを確かめられません（更新サーバーにつながりません）",
             own()
         )
     ));

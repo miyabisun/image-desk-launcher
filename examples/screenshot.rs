@@ -373,7 +373,7 @@ fn shoot(out: &std::path::Path) -> Result<(), Box<dyn std::error::Error + Send +
             server_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk.exe"),
             server_state: PathBuf::from(r"C:\Users\you\AppData\Local\image-desk"),
             launcher_program: PathBuf::from(r"C:\Program Files\image-desk\image-desk-launcher.exe"),
-            update_host: update::release::GITHUB.to_owned(),
+            update_host: update::release::DEFAULT_HOST.to_owned(),
             os: Os::Windows,
         };
         let settings = Settings {

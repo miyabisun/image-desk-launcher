@@ -15,7 +15,7 @@ server and its page do is told in [image-desk's README](https://git.sis.jp/miyab
 ## Install
 
 Download `image-desk-launcher-windows-x86_64.zip` and its `.sha256` file from the
-[Releases](https://github.com/miyabisun/image-desk-launcher/releases) page. The archive holds:
+[Releases](https://git.sis.jp/miyabisun/image-desk-launcher/releases) page. The archive holds:
 
 | File | What it is |
 | --- | --- |
@@ -206,16 +206,15 @@ with the names of those models.
 ## Updates
 
 The launcher and the server are published apart, each with versions of its own: the launcher in
-the [releases of this repository](https://github.com/miyabisun/image-desk-launcher/releases), the
+the [releases of this repository](https://git.sis.jp/miyabisun/image-desk-launcher/releases), the
 server in [image-desk's](https://git.sis.jp/miyabisun/image-desk/releases). Under the
 lamps, the top says the launcher's version and the version of the server beside it, which the
 launcher asks it (`image-desk.exe --version`), or that no server is installed, and which of them
 has a newer release. It asks and looks them up as the window opens and with **更新を確認**. The
-latest release of each is told by where its repository's `/releases/latest` page sends to, not by
-GitHub's API, whose 60 requests an hour without a token are counted for every machine behind one
-address. A repository with no release yet is no failure: there is nothing to take from it. A
-lookup that fails (no connection, a refusal) is told quietly beside the versions, with why, and
-stands in the way of nothing.
+latest release of each is told by where its repository's `/releases/latest` page sends to (or
+HTTP 404 when none is published yet), without calling an authenticated API. A repository with no
+release yet is no failure: there is nothing to take from it. A lookup that fails (no connection,
+a refusal) is told quietly beside the versions, with why, and stands in the way of nothing.
 
 **更新** takes what is newer, the server, the launcher or both, and installs the server of the
 latest release when none is beside the launcher (a new launcher brings the pins of
@@ -245,12 +244,10 @@ ComfyUI is installed or removed or a model is fetched.
 A launcher built for Linux, to try the desk out, installs and updates the server from image-desk's
 Linux archive (`image-desk-linux-x86_64.tar.gz`, the server `image-desk`). The launcher's releases
 have the Windows archive alone, so on Linux the launcher looks up and takes the server's releases
-alone. To try an update made on this machine, `IMAGE_DESK_UPDATE_FROM` names a place to look for
-both repositories in place of `https://github.com`, laid out as GitHub's pages are
-(`<place>/miyabisun/image-desk-launcher/releases/…` and
-`<place>/miyabisun/image-desk/releases/…`), to a launcher built with debug assertions
-(`cargo build` without `--release`); a release build looks on GitHub whatever it names, and logs
-that it did.
+alone. To try an update made on this machine or use another Forgejo host, `IMAGE_DESK_UPDATE_FROM`
+names a place to look for both repositories in place of `https://git.sis.jp`, laid out as Forgejo
+release pages are (`<place>/miyabisun/image-desk-launcher/releases/…` and
+`<place>/miyabisun/image-desk/releases/…`).
 
 ## Settings
 
@@ -384,8 +381,8 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 ```
 
-Run them before every commit: no push runs them on GitHub Actions. The tests of the window run in
-GPUI's test platform, with no display.
+Run them before every commit. The tests of the window run in GPUI's test platform, with no
+display.
 
 To look at the window as GPUI draws it, run the following on Linux. It lays the window out with
 the real text system, draws it in the dark and light themes, at its smallest size and tall enough
@@ -396,7 +393,7 @@ files into the folder given.
 cargo run --example screenshot -- /tmp/launcher-pictures
 ```
 
-To try an update against the real releases on GitHub, run the following. It takes the update with
+To try an update against Forgejo Releases (`https://git.sis.jp`), run the following. It takes the update with
 the calls **更新** makes: it looks up the latest releases, fetches the archive of what is newer (and
 of the server when none is in the folder), checks it against its SHA-256, unpacks its executable,
 asks its version, and puts it in place in the folder given. As the launcher does, it fetches into
@@ -408,31 +405,6 @@ server in the folder then tells the version of image-desk's latest release.
 
 ```sh
 cargo run --example update -- /tmp/launcher-folder [VERSION]
-```
-
-### On Windows
-
-The checks above run on Linux. The workflow
-[`.github/workflows/windows.yml`](.github/workflows/windows.yml), run by hand, tries the launcher
-on a Windows runner of GitHub Actions:
-
-1. `cargo clippy` and `cargo test` as above, on the code as Windows builds it. The tests that run
-   fake programs as scripts of the shell run on Unix alone; steps 2 and 3 run the real ones.
-2. The server installed into an empty folder with `examples/update.rs` from image-desk's latest
-   release, and its `image-desk.exe --version` compared with that release.
-3. The launcher built as it is released, started from that folder with `APPDATA`, `LOCALAPPDATA`
-   and `USERPROFILE` in a temporary folder. It has to run for 40 seconds and log its start, the
-   install it mended and the version the server told, with no panic. While it runs,
-   `examples/update.rs` takes the launcher's latest release as from an older launcher: the
-   running executable is put aside as `.old` and the new one put in its place, then the new one
-   is started, and has to remove the one put aside once the old one has ended.
-
-Pictures of the launcher's window, as it first opens and after the update, are kept as the
-artifact `launcher-window` for a week. It runs on no push and gates no release: run it before
-releasing a change to what the launcher does on Windows (its processes, files and update).
-
-```sh
-gh workflow run windows.yml
 ```
 
 ## Locks of ComfyUI's packages
@@ -464,18 +436,24 @@ The next release of the launcher builds in the catalog and the node of that comm
 
 ## Releases
 
-Pushing a tag `vX.Y.Z` that matches `version` in `Cargo.toml` runs
-[`.github/workflows/release.yml`](.github/workflows/release.yml). On Windows it builds the
-launcher, checks that `image-desk-launcher.exe --version` reports the tag's version, and
-publishes `image-desk-launcher-windows-x86_64.zip` (`LICENSE` and `image-desk-launcher.exe`) with
-its `.sha256` file on a GitHub Release. Run by hand (`workflow_dispatch`), it builds the archive as
-a workflow artifact only. The server is released from image-desk's repository.
+Release, publish, and local deployment scripts live under [`tools/release/`](tools/release):
+
+- `tools/release/bump-patch.ps1`: bumps the patch version in `Cargo.toml` and `Cargo.lock`, creates
+  the `release: vX.Y.Z` commit, and tags `vX.Y.Z`.
+- `tools/release/publish-release.ps1`: builds the Windows release executable, verifies
+  `image-desk-launcher.exe --version`, packages `image-desk-launcher-windows-x86_64.zip` (`LICENSE`
+  and `image-desk-launcher.exe`) and its `.sha256`, and publishes them to Forgejo Releases.
+- `tools/release/publish-server-windows.ps1`: builds a tagged `image-desk` server release on
+  Windows (frontend + Rust binary) and attaches `image-desk-windows-x86_64.zip` and its `.sha256`
+  to the corresponding Forgejo Release.
+- `tools/release/deploy-local.ps1`: deploys the built launcher safely to a local install directory
+  (default `C:\tools\image-desk`).
 
 ## Repository layout
 
 ```text
 .
-├── .github/workflows/  # The release build for Windows, and the checks on Windows run by hand
+├── tools/release/      # Local Windows release, Forgejo publish, and deployment scripts
 ├── examples/           # screenshot.rs (pictures of the window), lock.rs (the locks) and
 │                       #   update.rs (an update from the real releases)
 ├── locks/              # PyTorch and the packages ComfyUI is installed with, with the hashes of their files
